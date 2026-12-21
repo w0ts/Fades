@@ -19,7 +19,7 @@ fn larger(a: WaveAbove, b: WaveAbove) -> WaveAbove {
 
 /// The strip each deck is given, layout-wide. `asked` holds, for each deck
 /// on display, the strip its own size asks for and shows (`Off` when it
-/// asks for none, its big view is hidden or it is a live input), and
+/// asks for none or its big view is hidden), and
 /// `None` for a deck not on display. As soon as one deck on display has a
 /// strip, every deck on display gets one, as big as the biggest asked.
 pub fn shared(asked: &[Option<WaveAbove>]) -> Vec<WaveAbove> {
@@ -62,9 +62,10 @@ pub const LETTER_GAP: f32 = 6.0;
 
 /// The height of the strip, as tall as the size's strip (`wave`) whether or
 /// not a track is loaded, so the rows never move on a load or an unload.
-/// No strip when the big view is hidden or the deck is a live input.
-pub fn height(wave: Option<f32>, view: BigView, live: bool) -> Option<f32> {
-    if live || view == BigView::Off {
+/// No strip when the big view is hidden. A live input has one too: what
+/// its input played, recorded as a track's waveform.
+pub fn height(wave: Option<f32>, view: BigView) -> Option<f32> {
+    if view == BigView::Off {
         return None;
     }
     wave
@@ -166,16 +167,15 @@ mod tests {
     #[test]
     fn the_strip_keeps_its_height_with_or_without_a_track() {
         // Nothing here asks whether a track is loaded: the strip is there.
-        assert_eq!(height(Some(91.0), BigView::Waveform, false), Some(91.0));
-        assert_eq!(height(Some(91.0), BigView::StemLanes, false), Some(91.0));
-        assert_eq!(height(Some(35.0), BigView::Waveform, false), Some(35.0));
+        assert_eq!(height(Some(91.0), BigView::Waveform), Some(91.0));
+        assert_eq!(height(Some(91.0), BigView::StemLanes), Some(91.0));
+        assert_eq!(height(Some(35.0), BigView::Waveform), Some(35.0));
     }
 
     #[test]
-    fn no_strip_without_a_parallel_size_a_big_view_or_on_a_live_input() {
-        assert_eq!(height(None, BigView::Waveform, false), None);
-        assert_eq!(height(Some(91.0), BigView::Off, false), None);
-        assert_eq!(height(Some(91.0), BigView::Waveform, true), None);
+    fn no_strip_without_a_parallel_size_or_a_big_view() {
+        assert_eq!(height(None, BigView::Waveform), None);
+        assert_eq!(height(Some(91.0), BigView::Off), None);
     }
 
     #[test]

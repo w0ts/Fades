@@ -138,9 +138,10 @@ impl DeckView {
         true
     }
 
-    /// An Overbridge deck's panel waveform in `rect`: what its box played
-    /// as long ago as the deck's zoom shows, the newest at the right edge,
-    /// in the big view's look and colours; its − / + zoom it.
+    /// A live input's or an Overbridge deck's panel waveform in `rect`:
+    /// what came in (the input, or the box's sound) as long ago as the
+    /// deck's zoom shows, the newest at the right edge, in the big view's
+    /// look and colours; its − / + zoom it.
     pub(crate) fn paint_recording(&mut self, ui: &mut Ui, rect: Rect) {
         let span = 2.0 * self.zoom_of(ZoomKind::Deck);
         let painter = ui.painter_at(rect);
@@ -159,14 +160,18 @@ impl DeckView {
         if let Some(view) = self.live_view.as_deref_mut() {
             view.texture.0 = texture;
         }
+        let hint = if self.live {
+            "What the input plays, the newest at the right"
+        } else {
+            "What the box plays, the newest at the right"
+        };
         ui.allocate_rect(rect, egui::Sense::hover())
-            .on_hover_text(crate::i18n::tr(
-                "What the box plays, the newest at the right",
-            ));
+            .on_hover_text(crate::i18n::tr(hint));
         self.zoom_buttons(ui, rect, ZoomKind::Deck);
     }
 
-    /// The Overbridge deck's recording of its box's sound, if it is one.
+    /// The recording of what comes in, on a live input or an Overbridge
+    /// deck.
     pub(super) fn recording(&self) -> Option<&waveform::live::LivePeaks> {
         self.live_view.as_deref().and_then(|v| v.recording())
     }

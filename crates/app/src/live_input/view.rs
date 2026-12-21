@@ -3,10 +3,11 @@
 //! on the mixer, each with its clip light), the stereo spread, then the
 //! spectrum and the scope, with the switches (STEREO, SPEC, SCOPE) that
 //! show them. The signal is drawn blue, orange when high, red at clipping
-//! (`super::zone`). An Overbridge deck's panel has no picker, knob or
-//! meters: its waveform (what the box played, drawn by the deck) runs over
-//! the spread and the analysers, or takes the whole panel with all three
-//! switched off.
+//! (`super::zone`). Over them, when the panel is tall enough, runs the
+//! waveform of what came in (drawn by the deck). An Overbridge deck's
+//! panel has no picker, knob or meters: its waveform (what the box played)
+//! runs over the spread and the analysers, or takes the whole panel with
+//! all three switched off.
 
 use eframe::egui::{
     Align2, FontId, Painter, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
@@ -44,8 +45,8 @@ const SPREAD_MAX: f32 = 220.0;
 const SPACE: f32 = 6.0;
 /// The narrowest the spectrum and scope area shows.
 const AREA_LEAST: f32 = 40.0;
-/// An Overbridge panel's waveform: its share of the height, and the least
-/// height left under it for the meter and the analysers.
+/// The panel's waveform: its share of the height, and the least height
+/// left under it for the other parts.
 const SCROLL_SHARE: f32 = 0.4;
 const UNDER_SCROLL_LEAST: f32 = 40.0;
 
@@ -205,8 +206,9 @@ fn meters_and_analysers(
     }
 }
 
-/// The panel `size` big. An Overbridge panel leaves the place of its
-/// waveform, for the deck to draw (`DeckView::paint_recording`): where.
+/// The panel `size` big. It leaves the place of its waveform, when tall
+/// enough for one, for the deck to draw (`DeckView::paint_recording`):
+/// where.
 fn show(ui: &mut Ui, view: &mut LiveView, size: Vec2) -> Option<Rect> {
     view.analyse();
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -228,7 +230,7 @@ fn show(ui: &mut Ui, view: &mut LiveView, size: Vec2) -> Option<Rect> {
         });
         return Some(inner);
     }
-    if view.from_box {
+    if view.recording().is_some() {
         let strip = inner.height() * SCROLL_SHARE;
         if inner.height() - strip >= UNDER_SCROLL_LEAST {
             let top = Rect::from_min_size(inner.min, vec2(inner.width(), strip));

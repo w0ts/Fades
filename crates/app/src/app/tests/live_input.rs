@@ -353,3 +353,30 @@ fn a_live_c_shows_its_input_in_the_place_it_leaves() {
     assert!(place.contains_rect(spectrum) && place.contains_rect(parts.knob));
     assert!(spectrum.height() > 100.0, "{spectrum:?} in {place:?}");
 }
+
+#[test]
+fn a_live_input_records_what_comes_in_into_the_deck_s_strip_above_the_decks() {
+    // As an Overbridge deck's box (the User, 2026-12-21): the same history.
+    let (mut h, mut input) = live_a("live-strip");
+    super::layout::set_row_at(&mut h, 0, crate::deck_view::WaveAbove::Big);
+    let parts = h.app.decks[0].parts();
+    h.app.decks[0].set_layout(crate::deck_view::DeckSize::Full, parts);
+    let mut at = 0;
+    for _ in 0..40 {
+        frame(&mut h, &mut input, &mut at);
+    }
+    assert!(h.app.decks[0].live, "still a live input");
+    assert!(
+        h.app.decks[0].parallel_strip().is_some(),
+        "the live input has its strip as a track deck has"
+    );
+    assert!(h.app.decks[0].strip_rect().is_some(), "drawn");
+    let view = h.app.decks[0].live_view.as_ref().expect("a live view");
+    let recording = view.recording().expect("recorded");
+    assert!(recording.end_s() > 0.2, "{}", recording.end_s());
+    let end = recording.end_s();
+    assert!(
+        recording.peaks().amplitude(end - 0.2, end) > 0.1,
+        "the tone is in it"
+    );
+}

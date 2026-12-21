@@ -2,9 +2,10 @@
 //! input picker, its gain knob, the input's level before and after the
 //! gain, the stereo spread, and a spectrum and a scope of what comes in;
 //! the analysers draw the signal blue, orange when high, red at clipping
-//! ([`zone`]). An Overbridge deck shows the same analysers of its box's
-//! sound, with a scrolling waveform (its recording: [`crate::waveform::live`]) and no
-//! input controls.
+//! ([`zone`]), and a scrolling waveform of what came in (its recording:
+//! [`crate::waveform::live`]), also drawn in the deck's strip above the
+//! decks. An Overbridge deck shows the same analysers and waveform of its
+//! box's sound, and no input controls.
 //!
 //! The engine copies the input of each live deck, after its gain, to a ring
 //! (`fades_engine::live_tap`); each frame the app empties it into the deck's
@@ -190,10 +191,11 @@ pub struct LiveView {
     /// Where the last frame drew the parts (tests).
     pub(crate) drawn: Option<Drawn>,
     /// The deck plays an Overbridge box, not an input: no picker, gain or
-    /// raw meter; a scrolling waveform instead.
+    /// raw meter.
     pub(crate) from_box: bool,
-    /// An Overbridge deck's sound as a track's waveform, recorded as it
-    /// plays (`None` for a live input: nothing draws it).
+    /// What comes in (the input, or the box's sound) as a track's
+    /// waveform, recorded as it plays: the scrolling waveform of the panel
+    /// and of the strip above the decks.
     recording: Option<crate::waveform::live::LivePeaks>,
     /// The box's stems this frame, read before its sound and fed with it
     /// frame for frame (`feed`); room for a whole tap made once.
@@ -282,7 +284,7 @@ impl LiveView {
             picked: None,
             drawn: None,
             from_box: false,
-            recording: None,
+            recording: Some(crate::waveform::live::LivePeaks::new(sample_rate.max(1))),
             stem_reads: None,
             texture: Texture::default(),
         }
@@ -292,12 +294,12 @@ impl LiveView {
     pub fn of_box(sample_rate: u32) -> Self {
         Self {
             from_box: true,
-            recording: Some(crate::waveform::live::LivePeaks::new(sample_rate)),
             ..Self::new(sample_rate, DeckInput::default())
         }
     }
 
-    /// What the box played, as a track's waveform (an Overbridge deck's).
+    /// What came in (the input, or the box's sound), as a track's
+    /// waveform.
     pub fn recording(&self) -> Option<&crate::waveform::live::LivePeaks> {
         self.recording.as_ref()
     }

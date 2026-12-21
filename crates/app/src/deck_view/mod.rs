@@ -2401,7 +2401,7 @@ impl DeckView {
     /// with or without a track (`strip::height`).
     pub fn parallel_strip(&self) -> Option<f32> {
         let wave = strip::wave_height(self.strip_wave());
-        strip::height(wave, self.big_shown(true), self.live).map(|h| self.strip_height.unwrap_or(h))
+        strip::height(wave, self.big_shown(true)).map(|h| self.strip_height.unwrap_or(h))
     }
 
     /// The strip above the decks the deck shows its big view in: its own
@@ -2411,11 +2411,10 @@ impl DeckView {
     }
 
     /// The strip the deck's own size asks for and shows, for the layout
-    /// to share (`strip::shared`): `Off` when its big view is hidden or it
-    /// is a live input.
+    /// to share (`strip::shared`): `Off` when its big view is hidden.
     pub fn strip_asked(&self) -> WaveAbove {
         let own = strip::wave_height(self.own_position());
-        if strip::height(own, self.own_shape().big_above(), self.live).is_some() {
+        if strip::height(own, self.own_shape().big_above()).is_some() {
             self.own_position()
         } else {
             WaveAbove::Off
@@ -2719,8 +2718,8 @@ impl DeckView {
 
     /// `state` with the playhead where the scrolling waveforms draw it
     /// this frame.
-    /// An Overbridge deck's: at the end of its recording, what its box
-    /// plays now.
+    /// A live input's or an Overbridge deck's: at the end of its
+    /// recording, what comes in now.
     fn scrolled(&self, state: &DeckState) -> DeckState {
         let position_s = match self.recording() {
             Some(recording) if !state.loaded => recording.end_s(),
