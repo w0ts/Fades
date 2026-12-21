@@ -233,6 +233,16 @@ fn session(
         .map_err(ort::Error::from)?
         .with_execution_providers([provider])
         .map_err(ort::Error::from)?;
+    // DirectML's own graph fusion gets the stem model wrong (its stems matched
+    // the processor's at -84 dB; without it at 77 dB, still 11 times faster
+    // than the processor: RTX 3080, runtime 1.23.0, 2026-12-21). Only
+    // DirectML reads the entry.
+    #[cfg(windows)]
+    {
+        builder = builder
+            .with_config_entry("ep.dml.disable_graph_fusion", "1")
+            .map_err(ort::Error::from)?;
+    }
     // The runtime's threads run below the audio's and the screen's on iOS
     // (the processor's windows took the audio's cores). Elsewhere the runtime
     // starts its own.
