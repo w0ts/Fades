@@ -29,6 +29,8 @@ pub enum Event {
     Link(Link),
     /// The box's name, once its audio is open.
     Name(String),
+    /// Whether the box runs Wishes, once it answered.
+    Wishes(bool),
     /// A deck for the engine, on the stream's current ring.
     Deck(Box<Dn2Deck>),
     /// The box or its stream is gone: the channel falls silent.
@@ -53,6 +55,7 @@ impl std::fmt::Debug for Event {
         match self {
             Self::Link(l) => write!(f, "Link({l:?})"),
             Self::Name(n) => write!(f, "Name({n})"),
+            Self::Wishes(on) => write!(f, "Wishes({on})"),
             Self::Deck(_) => f.write_str("Deck"),
             Self::NoDeck => f.write_str("NoDeck"),
         }
@@ -152,6 +155,8 @@ struct Worker {
     /// The ring the last deck was built on.
     built: Option<String>,
     link: Link,
+    /// What the deck was told about Wishes.
+    wishes: bool,
 }
 
 impl Worker {
@@ -171,6 +176,7 @@ impl Worker {
             output: None,
             built: None,
             link: Link::Off,
+            wishes: false,
         }
     }
 
@@ -206,6 +212,10 @@ impl Worker {
             self.built = None;
         }
         self.keeper.step();
+        if self.keeper.wishes() != self.wishes {
+            self.wishes = !self.wishes;
+            self.emit(Event::Wishes(self.wishes));
+        }
         if !self.keeper.ready() {
             self.tell(Link::Starting(self.keeper.message()));
             return;

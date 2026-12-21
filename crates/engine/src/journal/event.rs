@@ -187,6 +187,7 @@ pub fn project(command: &Command) -> Option<SetEvent> {
         Command::Deck(..)
         | Command::Dn2(..)
         | Command::Dn2Play(..)
+        | Command::Dn2Tune(..)
         | Command::Keylock(..)
         | Command::Preview(_)
         | Command::RecordTap(_)

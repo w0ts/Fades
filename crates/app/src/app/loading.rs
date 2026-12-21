@@ -417,6 +417,9 @@ impl App {
                     let commands = self.dn2.choose(deck, Some(id));
                     self.outbox.extend(commands);
                 }
+                DeckEvent::OverbridgeSettings { deck, settings } => {
+                    self.set_overbridge_settings(deck, settings);
+                }
                 DeckEvent::TapGrid {
                     deck,
                     tapped,

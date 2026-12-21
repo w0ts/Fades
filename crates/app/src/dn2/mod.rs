@@ -16,6 +16,7 @@ use fades_engine::{Command, DECKS, DeckCommand};
 
 use crate::i18n::tr;
 
+pub mod box_settings;
 #[cfg(target_os = "macos")]
 mod port;
 #[cfg(target_os = "macos")]
@@ -103,7 +104,7 @@ pub enum Link {
 }
 
 /// What a deck's view knows of the DN2s.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct DeckDn2 {
     /// The deck's DN2, while it is a DN2 deck.
     pub look: Option<Look>,
@@ -112,7 +113,7 @@ pub struct DeckDn2 {
 }
 
 /// What a DN2 deck's view shows.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Look {
     pub link: Link,
     pub playing: bool,
@@ -122,6 +123,10 @@ pub struct Look {
     /// when there are several).
     pub chosen: Option<BoxId>,
     pub boxes: Vec<BoxId>,
+    /// The box runs Wishes: its input pair is its cue mix.
+    pub wishes: bool,
+    /// The box's settings (the app's, `App::poll_dn2`).
+    pub settings: box_settings::BoxSettings,
 }
 
 impl Look {
@@ -143,13 +148,12 @@ impl Look {
         }
     }
 
-    /// The line under the deck's title.
+    /// The line under the deck's title: only while the box is not
+    /// playing yet or something is in the way.
     pub fn text(&self) -> String {
         match &self.link {
-            Link::Off => String::new(),
+            Link::Off | Link::Playing => String::new(),
             Link::Starting(what) | Link::Trouble(what) => what.clone(),
-            Link::Playing if self.playing => tr("Playing on the master clock").to_string(),
-            Link::Playing => tr("Starts on the next bar").to_string(),
         }
     }
 }
@@ -184,6 +188,11 @@ pub struct Runtime {
     pub links: [Link; DECKS],
     /// Each deck's box name, once its audio is open.
     names: [String; DECKS],
+    /// Each deck's box runs Wishes (its session found out).
+    wishes: [bool; DECKS],
+    /// The settings each deck's engine deck has (sent again with every
+    /// deck built).
+    tunings: [Option<fades_engine::dn2_deck::Tuning>; DECKS],
     #[cfg(target_os = "macos")]
     watch: Option<port::Watch>,
     #[cfg(target_os = "macos")]
@@ -257,7 +266,38 @@ impl Runtime {
             name: self.names[d].clone(),
             chosen: self.chosen[d].clone(),
             boxes: self.boxes.clone(),
+            wishes: self.wishes[d],
+            settings: box_settings::BoxSettings::default(),
         })
+    }
+
+    /// Deck `d`'s box: chosen, and whether it is a Digitone II running
+    /// Wishes.
+    pub fn chosen(&self, d: usize) -> Option<(&BoxId, bool)> {
+        let id = self.chosen.get(d)?.as_ref()?;
+        Some((id, self.wishes[d]))
+    }
+
+    /// The settings deck `d`'s engine deck was last sent.
+    #[cfg(test)]
+    pub fn tuning(&self, d: usize) -> Option<fades_engine::dn2_deck::Tuning> {
+        self.tunings.get(d).copied().flatten()
+    }
+
+    /// The tests' word that deck `d`'s box runs Wishes (a session finds
+    /// it out from the box).
+    #[cfg(test)]
+    pub fn set_wishes(&mut self, d: usize, on: bool) {
+        self.wishes[d] = on;
+    }
+
+    /// Deck `d`'s settings for the engine: the command when they changed.
+    pub fn tune(&mut self, d: usize, tuning: fades_engine::dn2_deck::Tuning) -> Option<Command> {
+        if d >= DECKS || !self.decks[d] || self.tunings[d] == Some(tuning) {
+            return None;
+        }
+        self.tunings[d] = Some(tuning);
+        Some(Command::Dn2Tune(d, tuning))
     }
 
     /// Once per frame: what the watch saw, what the sessions built. The
@@ -352,6 +392,8 @@ impl Runtime {
     fn reset(&mut self, d: usize) {
         self.links[d] = Link::Off;
         self.names[d].clear();
+        self.wishes[d] = false;
+        self.tunings[d] = None;
         #[cfg(target_os = "macos")]
         self.start_session(d, self.decks[d]);
     }
@@ -396,9 +438,13 @@ impl Runtime {
                 match event {
                     session::Event::Link(link) => self.links[d] = link,
                     session::Event::Name(name) => self.names[d] = name,
+                    session::Event::Wishes(on) => self.wishes[d] = on,
                     session::Event::Deck(deck) => {
                         out.push(Command::Dn2(d, Some(deck)));
                         out.push(Command::Dn2Play(d, self.playing[d]));
+                        if let Some(tuning) = self.tunings[d] {
+                            out.push(Command::Dn2Tune(d, tuning));
+                        }
                         self.links[d] = Link::Playing;
                     }
                     session::Event::NoDeck => out.push(Command::Dn2(d, None)),

@@ -46,7 +46,17 @@ pub trait SyncSink {
     /// The audio thread; one writer at a time.
     fn push(&self, s: &Segment);
     fn report(&self) -> Report;
+    /// Ring frames a start may come late and still keep its bar line
+    /// (tight starts); 0 = the stream's own small allowance.
+    fn set_reach(&self, frames: u32) {
+        let _ = frames;
+    }
 }
+
+/// Tight starts: how late (ms) a start may come and still keep its bar
+/// line, the DN2 catching up with the next phase; the deck counts it in
+/// its latency.
+pub const TIGHT_LEAD_MS: f64 = 36.0;
 
 /// How far ahead (ring frames, 200 ms) a loop's jump is announced.
 pub const LOOP_AHEAD_FRAMES: f64 = 9_600.0;

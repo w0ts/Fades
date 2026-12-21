@@ -15,6 +15,7 @@ pub mod audio;
 pub mod follow;
 pub mod resample;
 pub mod ring;
+pub mod route;
 pub mod usb;
 pub mod wishes;
 

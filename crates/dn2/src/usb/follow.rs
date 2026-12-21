@@ -73,6 +73,9 @@ const SLOWEST: u16 = 3_600;
 const FASTEST: u16 = 36_000;
 /// A start later than this is reported (1 ms).
 const LATE: i64 = 48;
+/// How far behind the earliest moment the DN2 can still take a start's bar line may be, and still be the one it
+/// starts on (else the next bar): a little lateness is caught up by the next phase. Tight starts reach further.
+const REACH: i64 = 128;
 /// From the sequencer's step to the first frame of its sound, on top of [`ESTIMATED`]. Measured on the DN2
 /// (an FM sound without attack): 2.69..3.02 ms late over six streams without it, 2.92 ms on average.
 pub(crate) const SOUND_AFTER: i64 = 140;
@@ -141,6 +144,8 @@ pub struct Follow {
     asked: Option<(i64, u64)>,
     tries: u32,
     pulse_left: u32,
+    /// See [`REACH`]; the deck's tight starts set more.
+    reach: i64,
     report: Report,
 }
 
@@ -168,6 +173,7 @@ impl Follow {
             asked: None,
             tries: 0,
             pulse_left: 0,
+            reach: REACH,
             report: Report {
                 allowed: allow != Allow::Off,
                 ..Report::default()
@@ -205,6 +211,13 @@ impl Follow {
             }
         }
         shm.set_report(&self.report);
+        self.set_reach(shm.reach());
+    }
+
+    /// Ring frames a start may come late and still keep its bar line (the deck's tight starts); never less than
+    /// [`REACH`].
+    pub fn set_reach(&mut self, frames: u32) {
+        self.reach = i64::from(frames).max(REACH);
     }
 
     fn push(&mut self, s: Segment) {
@@ -343,7 +356,7 @@ impl Follow {
             let s = self
                 .at((first + look) as f64)
                 .filter(|s| s.run != 0 && s.run != before)?;
-            Some((s, Self::bar(&s, first))).filter(|(_, (at, _))| *at <= first + look)
+            Some((s, Self::bar(&s, first, self.reach))).filter(|(_, (at, _))| *at <= first + look)
         };
         let (soon, coming) = (
             coming(LOOK + SPACE as i64 + FRAMES_PER_BLOCK as i64).is_some(),
@@ -499,11 +512,12 @@ impl Follow {
         self.trip
     }
 
-    /// The bar line this run starts on: the first one that can still be reached. (ring frame, beat)
-    fn bar(s: &Segment, first: i64) -> (i64, f64) {
+    /// The bar line this run starts on: the first one that can still be reached, `reach` late at most. (ring frame,
+    /// beat)
+    fn bar(s: &Segment, first: i64, reach: i64) -> (i64, f64) {
         let frame = |beat: f64| (s.frame + (beat - s.beats) / s.beats_per_frame).round() as i64;
         let mut beat = s.start_beat;
-        if frame(beat) < first - 128 {
+        if frame(beat) < first - reach {
             let here = s.beats + (first as f64 - s.frame) * s.beats_per_frame;
             let bar = s.bar_beats.max(0.25);
             beat += ((here - beat) / bar).ceil() * bar;
@@ -973,5 +987,39 @@ mod tests {
             (0..).map(|k| from + (4.0 + f64::from(k)) * 24_000.0),
         );
         assert_eq!(b.f.report().late_starts, 1);
+    }
+
+    #[test]
+    fn with_tight_starts_a_start_a_little_late_keeps_its_bar() {
+        let mut b = Bench::new();
+        b.run(60, |n| stopped(n, 120.0));
+        let mut plain = Bench::new();
+        plain.run(60, |n| stopped(n, 120.0));
+        let late = plain.ring as f64 + A - 1_000.0;
+        plain.run(1_500, |n| song(n, 1, late, 0.0, 120.0));
+        assert!(
+            plain.clicks[0] as f64 > late + 3.5 * 24_000.0,
+            "without them it waits for the next bar"
+        );
+        b.f.set_reach(tight_reach());
+        // 1,000 frames (21 ms) behind the first moment the DN2 can take.
+        let from = b.ring as f64 + A - 1_000.0;
+        b.run(1_500, |n| song(n, 1, from, 0.0, 120.0));
+        let first = b.clicks[0] as f64;
+        assert!(
+            first < from + 2.0 * 24_000.0,
+            "bar 0 kept, not the next: {first}"
+        );
+        assert_eq!(b.f.report().late_starts, 1, "it came late");
+        // From the next phase on the DN2 is back on the grid.
+        near(
+            &b.clicks[4..],
+            (4..).map(|k| from + f64::from(k) * 24_000.0),
+        );
+    }
+
+    /// 36 ms of ring frames.
+    fn tight_reach() -> u32 {
+        (crate::follow::TIGHT_LEAD_MS / 1000.0 * 48_000.0) as u32
     }
 }

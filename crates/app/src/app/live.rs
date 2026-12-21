@@ -1,6 +1,7 @@
 use fades_engine::{Command, DECKS, DeckCommand, EngineState};
 
 use crate::App;
+use crate::dn2::box_settings::{self, BoxSettings};
 use crate::sample_view::DeckKind;
 
 const NO_INPUT: (u16, u16) = (u16::MAX, u16::MAX);
@@ -90,12 +91,37 @@ impl App {
         let commands = self.dn2.poll(output);
         self.outbox.extend(commands);
         let offered = self.dn2.available();
-        for (d, view) in self.decks.iter_mut().enumerate().take(DECKS) {
-            view.dn2 = crate::dn2::DeckDn2 {
-                look: self.dn2.look(d),
-                offered,
-            };
+        for d in 0..DECKS {
+            let settings = self.overbridge_settings(d);
+            if let Some((id, wishes)) = self.dn2.chosen(d) {
+                let tuning = settings.tuning(id.is_digitone_ii(), wishes);
+                self.outbox.extend(self.dn2.tune(d, tuning));
+            }
+            let look = self
+                .dn2
+                .look(d)
+                .map(|look| crate::dn2::Look { settings, ..look });
+            self.decks[d].dn2 = crate::dn2::DeckDn2 { look, offered };
         }
+    }
+
+    /// Deck `d`'s box's settings (the defaults without a box).
+    fn overbridge_settings(&self, d: usize) -> BoxSettings {
+        self.dn2
+            .chosen(d)
+            .map_or_else(BoxSettings::default, |(id, _)| {
+                box_settings::of(&self.settings.overbridge, id)
+            })
+    }
+
+    /// An Overbridge deck's settings changed in its panels: kept for its
+    /// box (the engine's deck takes them at the next poll).
+    pub(crate) fn set_overbridge_settings(&mut self, deck: usize, settings: BoxSettings) {
+        let Some((id, _)) = self.dn2.chosen(deck) else {
+            return;
+        };
+        let key = box_settings::key(id);
+        self.settings.overbridge.insert(key, settings.clamped());
     }
 
     pub(crate) fn toggle_live_input(&mut self, deck: usize, state: &EngineState) {

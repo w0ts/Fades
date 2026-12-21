@@ -567,6 +567,9 @@ pub struct Settings {
     pub live_input: crate::live_input::LiveInputSettings,
     /// Each deck's timecode control (records on turntables).
     pub timecode: crate::timecode::TimecodeSettings,
+    /// Each Overbridge box's settings (latency, starts, shift, routes), by
+    /// `dn2::box_settings::key`.
+    pub overbridge: std::collections::BTreeMap<String, crate::dn2::box_settings::BoxSettings>,
 }
 
 impl Default for Settings {
@@ -744,6 +747,7 @@ impl Default for Settings {
             dvs_clips: false,
             live_input: crate::live_input::LiveInputSettings::default(),
             timecode: crate::timecode::TimecodeSettings::default(),
+            overbridge: std::collections::BTreeMap::new(),
         }
     }
 }

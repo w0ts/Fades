@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 
 use crate::follow::{Report, Segment};
 use crate::hostsync::{
-    LEN, MAGIC, OFF_REPORT, OFF_WRITTEN, SEGMENTS, decode, encode_report, entry, region,
+    LEN, MAGIC, OFF_REACH, OFF_REPORT, OFF_WRITTEN, SEGMENTS, decode, encode_report, entry, region,
 };
 use crate::sys::SharedMemory;
 
@@ -38,6 +38,11 @@ impl SyncRegion {
         let w: [u64; 7] = std::array::from_fn(|k| self.mem.word64(at + 8 * k).load(Relaxed));
         std::sync::atomic::fence(Acquire);
         (self.written() - n < SEGMENTS as u64).then(|| decode(w))
+    }
+
+    /// Ring frames a start may come late, as the deck set it.
+    pub fn reach(&self) -> u32 {
+        u32::try_from(self.mem.word64(OFF_REACH).load(Relaxed)).unwrap_or(u32::MAX)
     }
 
     pub fn set_report(&self, r: &Report) {
@@ -80,6 +85,9 @@ mod tests {
         };
         a.set_report(&r);
         assert_eq!(b.report(), r);
+        assert_eq!(a.reach(), 0);
+        b.set_reach(1_728);
+        assert_eq!(a.reach(), 1_728);
         drop(a);
         assert!(SyncShm::open(&name).is_err(), "the name went with it");
     }

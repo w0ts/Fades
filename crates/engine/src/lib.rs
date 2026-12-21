@@ -216,6 +216,8 @@ pub enum Command {
     /// A DN2 deck's play: its sequencer starts on the master clock's next
     /// bar, or stops.
     Dn2Play(usize, bool),
+    /// A DN2 deck's settings: safety, tight starts, shift, routes.
+    Dn2Tune(usize, dn2_deck::Tuning),
     /// A live input deck's trim, as a gain (1 is unity); it ramps there
     /// (`live_tap::GainRamp`).
     LiveGain(usize, f32),
@@ -1354,11 +1356,7 @@ impl Renderer {
             }
             Command::LiveGain(ch, gain) => self.live_taps.set_gain(ch, gain),
             Command::Dn2(ch, deck) => self.set_dn2(ch, deck),
-            Command::Dn2Play(ch, on) => {
-                if let Some(Some(deck)) = self.dn2.get_mut(ch) {
-                    deck.set_playing(on);
-                }
-            }
+            c @ (Command::Dn2Play(..) | Command::Dn2Tune(..)) => self.dn2_command(&c),
             Command::SendInput(send) => self.send_input = send,
             Command::Input(feed) => {
                 if let Some(old) = std::mem::replace(&mut self.input, feed) {

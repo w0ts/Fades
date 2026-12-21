@@ -193,7 +193,8 @@ impl KeeperPort {
                 }
     }
 
-    fn wishes(&self) -> bool {
+    /// The box answered that it runs Wishes.
+    pub(super) fn wishes(&self) -> bool {
         self.probe.firmware() == Firmware::Wishes
     }
 

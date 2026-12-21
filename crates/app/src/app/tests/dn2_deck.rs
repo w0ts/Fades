@@ -166,3 +166,96 @@ fn with_two_boxes_each_deck_plays_one_and_the_panel_moves_a_box() {
     assert_eq!(chosen(&h, 1).as_deref(), Some("Digitone II"));
     assert_ne!(h.app.deck_type(0), DeckType::Overbridge, "one deck per box");
 }
+
+/// What the deck's panels send.
+fn send_settings(h: &mut Harness, deck: usize, settings: crate::dn2::box_settings::BoxSettings) {
+    h.app
+        .handle_deck_events(vec![crate::deck_view::DeckEvent::OverbridgeSettings {
+            deck,
+            settings,
+        }]);
+    h.frame();
+}
+
+#[test]
+fn a_box_s_settings_are_kept_for_it_and_reach_the_engine_s_deck() {
+    use crate::dn2::box_settings::{self, BoxSettings, Latency};
+    let mut h = plugged("overbridge-settings");
+    let state = h.app.engine_state();
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
+    h.frame();
+    let first = h.app.dn2.tuning(0).expect("the deck's settings were sent");
+    assert_eq!(first, fades_engine::dn2_deck::Tuning::default());
+    let low = BoxSettings {
+        tight_starts: true,
+        shift_ms: 2.5,
+        ..BoxSettings::default().with_latency(Latency::Low)
+    };
+    send_settings(&mut h, 0, low);
+    let key = box_settings::key(&fades_dn2::usb::BoxId::digitone_ii());
+    assert_eq!(h.app.settings.overbridge.get(&key), Some(&low));
+    let tuning = h.app.dn2.tuning(0).unwrap();
+    assert_eq!(
+        (tuning.safety_ms, tuning.tight_starts, tuning.shift_ms),
+        (8.0, true, 2.5)
+    );
+    assert_eq!(
+        h.app.decks[0].dn2.look.as_ref().map(|l| l.settings),
+        Some(low),
+        "the panels show them"
+    );
+
+    // Saved with the settings, and read back; a file from before has none.
+    let text = h.app.settings.to_json().unwrap();
+    let back: crate::prefs::Settings = serde_json::from_str(&text).unwrap();
+    assert_eq!(back.overbridge.get(&key), Some(&low));
+    let before: crate::prefs::Settings = serde_json::from_str("{}").unwrap();
+    assert!(before.overbridge.is_empty());
+}
+
+#[test]
+fn routes_go_to_the_engine_and_on_wishes_the_input_stays_in_the_headphones() {
+    use crate::dn2::box_settings::BoxSettings;
+    use fades_dn2::route::{self, Route};
+    let mut h = plugged("overbridge-routes");
+    let state = h.app.engine_state();
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
+    h.frame();
+    let mut routes = route::default_routes();
+    routes[0] = Route::Headphones;
+    routes[route::IN] = Route::Stem2;
+    send_settings(
+        &mut h,
+        0,
+        BoxSettings {
+            routes,
+            ..BoxSettings::default()
+        },
+    );
+    let stock = h.app.dn2.tuning(0).unwrap();
+    assert_eq!(stock.routes[0], Route::Headphones);
+    assert_eq!(stock.routes[route::IN], Route::Stem2, "a stock box's input");
+    assert!(!stock.in_locked);
+    h.app.dn2.set_wishes(0, true);
+    h.frame();
+    let wishes = h.app.dn2.tuning(0).unwrap();
+    assert_eq!(wishes.routes[route::IN], Route::Headphones, "the cue mix");
+    assert!(wishes.in_locked);
+    assert_eq!(wishes.routes[0], Route::Headphones);
+}
+
+#[test]
+fn the_deck_s_panels_open_and_close() {
+    use crate::deck_view::dn2::Dn2Panel;
+    let mut h = plugged("overbridge-panels");
+    let state = h.app.engine_state();
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
+    h.frame();
+    for panel in [Dn2Panel::Settings, Dn2Panel::Routes] {
+        h.app.decks[0].dn2_panel = Some(panel);
+        h.ui_frame();
+        h.ui_frame();
+        assert_eq!(h.app.decks[0].dn2_panel, Some(panel), "open until Done");
+        h.app.decks[0].dn2_panel = None;
+    }
+}

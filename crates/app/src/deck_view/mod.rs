@@ -23,7 +23,8 @@ mod big_view;
 mod bottom;
 mod cue_menu;
 mod cue_panel;
-mod dn2;
+pub(crate) mod dn2;
+mod dn2_panels;
 mod dvs;
 mod dvs_calibration;
 mod dvs_meter;
@@ -595,6 +596,11 @@ pub enum DeckEvent {
         deck: usize,
         id: fades_dn2::usb::BoxId,
     },
+    /// An Overbridge deck's settings or routes changed in its panels.
+    OverbridgeSettings {
+        deck: usize,
+        settings: crate::dn2::box_settings::BoxSettings,
+    },
     /// A DVS deck's setup changed in its own panel: its timecode settings
     /// and input pair.
     Dvs {
@@ -815,6 +821,8 @@ pub struct DeckView {
     pub live: bool,
     /// The deck's DN2 and whether one is offered (`App::poll_dn2`).
     pub(crate) dn2: crate::dn2::DeckDn2,
+    /// An Overbridge deck's panel open over the app.
+    pub(crate) dn2_panel: Option<dn2::Dn2Panel>,
     /// The live input's meter, trim, spectrum and scope, while `live`
     /// (`App::feed_live_views`).
     pub(crate) live_view: Option<Box<crate::live_input::LiveView>>,
@@ -916,6 +924,7 @@ impl DeckView {
             live: false,
             live_view: None,
             dn2: crate::dn2::DeckDn2::default(),
+            dn2_panel: None,
             timecode: None,
             dvs: None,
             stems_wanted: true,

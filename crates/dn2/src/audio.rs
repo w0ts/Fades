@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR GPL-3.0-or-later
 //! The DN2's sound for one deck, block by block: the ring's 42 channels at
 //! 48 kHz in, seven stereo buses at the output's rate out: the DN2's main,
-//! the four track groups (the deck's stems), the three effect returns
-//! together, and the DN2's cue mix.
+//! the four stems, the pairs that play under no stem (the effect returns by
+//! default), and the headphones (the DN2's cue mix). Which pair goes where
+//! is the deck's route table (`crate::route`).
 //!
 //! The groups are summed before resampling (resampling is linear, so it is
 //! the same sound for a quarter of the work). Every bus has its own
@@ -13,27 +14,32 @@
 
 use crate::resample::{FillController, Frame, RESAMPLER_DELAY_FRAMES, Resampler, ring_target};
 use crate::ring::{CAPACITY, CHANNELS, FrameSource, MARGIN};
+use crate::route::{self, PLAN_CUE, PLAN_MAIN, Plan, Routes, STEM_BUSES};
 
 /// The DN2's rate.
 pub const IN_RATE: f64 = 48_000.0;
 /// Frames per USB transfer: what lands in the ring at once.
 pub const BURST_FRAMES: u32 = 168;
 /// The fill target grows by this allowance for late transfers: the worst
-/// USB gap measured was 33 ms.
-pub const SAFETY_MS: u32 = 32;
+/// USB gap measured was 33 ms. The deck's Normal setting.
+pub const SAFETY_MS: f32 = 32.0;
+/// The deck's Low latency setting.
+pub const LOW_SAFETY_MS: f32 = 8.0;
+/// The allowance the deck's settings may pick.
+pub const SAFETY_RANGE: std::ops::RangeInclusive<f32> = 2.0..=100.0;
 /// The output drops a backlog above this many targets.
 const BACKLOG_TARGETS: f64 = 6.0;
 
 /// The DN2's channels: main, then 16 track pairs, three returns, the input.
 pub const MAIN_LEFT: usize = 0;
-pub const TRACK_LEFT: usize = 2;
-pub const TRACKS: usize = 16;
-pub const RETURNS_LEFT: [usize; 3] = [34, 36, 38];
+pub const TRACK_LEFT: usize = route::FIRST_LEFT;
+pub const TRACKS: usize = route::TRACKS;
 /// The pair the DN2 puts its cue mix on (the cued track and the preview).
-pub const CUE_LEFT: usize = 40;
+pub const CUE_LEFT: usize = route::pair_left(route::IN);
 /// Tracks per stem group: 1-4, 5-8, 9-12, 13-16.
 pub const GROUP_TRACKS: usize = 4;
 pub const GROUPS: usize = TRACKS / GROUP_TRACKS;
+const _: () = assert!(GROUPS == STEM_BUSES);
 
 /// The buses, in the engine's output order.
 pub const BUS_MAIN: usize = 0;
@@ -41,11 +47,6 @@ pub const BUS_GROUP: usize = 1;
 pub const BUS_RETURNS: usize = BUS_GROUP + GROUPS;
 pub const BUS_CUE: usize = BUS_RETURNS + 1;
 pub const BUSES: usize = BUS_CUE + 1;
-
-/// The left channel of each track of stem group `g` (0..4).
-pub fn group_tracks(g: usize) -> impl Iterator<Item = usize> {
-    (g * GROUP_TRACKS..(g + 1) * GROUP_TRACKS).map(|t| TRACK_LEFT + 2 * t)
-}
 
 /// The stems' gain to main from the DN2's pattern volume (0..127):
 /// (v / 127)², measured at volume 100 (main = 0.62 × the sum of the
@@ -58,23 +59,26 @@ pub fn stem_gain(pattern_volume: f32) -> f32 {
 /// The pattern volume the stems are scaled for until the DN2 says another.
 pub const DEFAULT_PATTERN_VOLUME: f32 = 100.0;
 
-/// Bus `bus`'s frame from one 42-channel input frame. `cued`: the track the
-/// DN2 cues, which has left its main and so leaves its group too.
-fn bus_frame(bus: usize, row: &[f32], gain: f32, cued: Option<usize>) -> Frame {
-    let pair = |l: usize| [row[l], row[l + 1]];
-    let scaled = |f: Frame| [f[0] * gain, f[1] * gain];
-    let sum = |lefts: &mut dyn Iterator<Item = usize>| {
-        lefts.fold([0.0, 0.0], |acc, l| [acc[0] + row[l], acc[1] + row[l + 1]])
-    };
-    let cued_left = cued.map(|t| TRACK_LEFT + 2 * t);
+/// The plan's bus that feeds engine bus `bus` (all but the main).
+fn plan_bus(bus: usize) -> usize {
     match bus {
-        BUS_MAIN => pair(MAIN_LEFT),
-        BUS_RETURNS => scaled(sum(&mut RETURNS_LEFT.into_iter())),
-        BUS_CUE => scaled(pair(CUE_LEFT)),
-        g => scaled(sum(
-            &mut group_tracks(g - BUS_GROUP).filter(|l| Some(*l) != cued_left)
-        )),
+        BUS_RETURNS => PLAN_MAIN,
+        BUS_CUE => PLAN_CUE,
+        g => g - BUS_GROUP,
     }
+}
+
+/// Bus `bus`'s frame from one 42-channel input frame: the main as the DN2
+/// made it, any other bus the pairs `plan` sends there, times the stems'
+/// gain.
+fn bus_frame(bus: usize, row: &[f32], gain: f32, plan: &Plan) -> Frame {
+    if bus == BUS_MAIN {
+        return [row[MAIN_LEFT], row[MAIN_LEFT + 1]];
+    }
+    let sum = plan
+        .lefts(plan_bus(bus))
+        .fold([0.0, 0.0], |acc, l| [acc[0] + row[l], acc[1] + row[l + 1]]);
+    [sum[0] * gain, sum[1] * gain]
 }
 
 /// Two samples this close are the same: the cue pair is the track's own.
@@ -120,6 +124,8 @@ pub struct Engine {
     max_block: usize,
     /// Fill target, input frames.
     target: f64,
+    /// The allowance for late transfers in it.
+    safety_ms: f32,
     ctl: FillController,
     rs: [Resampler; BUSES],
     /// Input frames read but not used yet, 42 interleaved channels.
@@ -134,19 +140,25 @@ pub struct Engine {
     /// The DN2 puts the cued track on the cue pair (the host holds the
     /// cue flag): else the pair is the DN2's input, never the cue.
     cue_pair: bool,
+    routes: Routes,
+    /// The input pair is the DN2's cue mix (Wishes): headphones only, and
+    /// only while `cue_pair`.
+    in_locked: bool,
     pub stats: Stats,
 }
 
-/// The fill target (input frames) for an output's block size and rate.
-pub fn target_frames(block: usize, out_rate: f64) -> f64 {
-    let jitter = (f64::from(SAFETY_MS) / 1000.0 * IN_RATE).round() as u32;
+/// The fill target (input frames) for an output's block size and rate,
+/// with `safety_ms` for late transfers.
+pub fn target_frames(block: usize, out_rate: f64, safety_ms: f32) -> f64 {
+    let safety = safety_ms.clamp(*SAFETY_RANGE.start(), *SAFETY_RANGE.end());
+    let jitter = (f64::from(safety) / 1000.0 * IN_RATE).round() as u32;
     ring_target(BURST_FRAMES, block as u32, IN_RATE, out_rate, jitter)
 }
 
 /// How late the DN2's sound is heard, in output frames: the fill target
 /// plus the resampler's look-ahead.
-pub fn latency_frames(block: usize, out_rate: f64) -> f64 {
-    (target_frames(block, out_rate) + RESAMPLER_DELAY_FRAMES) * out_rate / IN_RATE
+pub fn latency_frames(block: usize, out_rate: f64, safety_ms: f32) -> f64 {
+    (target_frames(block, out_rate, safety_ms) + RESAMPLER_DELAY_FRAMES) * out_rate / IN_RATE
 }
 
 /// Above this fill the backlog is dropped; never more than the ring holds
@@ -168,12 +180,13 @@ impl Engine {
         // The most input one block can need: the steered ratio is at most
         // 0.5 % above nominal.
         let stage_cap = (max_block as f64 * IN_RATE / out_rate * 1.01).ceil() as usize + 16;
-        let target = target_frames(block, out_rate);
+        let target = target_frames(block, out_rate, SAFETY_MS);
         Self {
             out_rate,
             block,
             max_block,
             target,
+            safety_ms: SAFETY_MS,
             ctl: FillController::new(IN_RATE, out_rate, target),
             rs: std::array::from_fn(|_| Resampler::new()),
             staging: vec![0.0; stage_cap * CHANNELS],
@@ -184,6 +197,8 @@ impl Engine {
             played: None,
             gain: stem_gain(DEFAULT_PATTERN_VOLUME),
             cue_pair: false,
+            routes: route::default_routes(),
+            in_locked: false,
             stats: Stats::default(),
         }
     }
@@ -193,7 +208,25 @@ impl Engine {
     }
 
     pub fn latency_frames(&self) -> f64 {
-        latency_frames(self.block, self.out_rate)
+        latency_frames(self.block, self.out_rate, self.safety_ms)
+    }
+
+    /// The allowance for late transfers: a new fill target, reached by
+    /// priming again (a short silence). Real-time safe.
+    pub fn set_safety(&mut self, safety_ms: f32) {
+        if safety_ms.to_bits() == self.safety_ms.to_bits() {
+            return;
+        }
+        self.safety_ms = safety_ms;
+        self.target = target_frames(self.block, self.out_rate, safety_ms);
+        self.restart();
+    }
+
+    /// Where each pair goes; `in_locked`: the input pair is the DN2's cue
+    /// mix. Real-time safe.
+    pub fn set_routes(&mut self, routes: Routes, in_locked: bool) {
+        self.routes = routes;
+        self.in_locked = in_locked;
     }
 
     /// The DN2's pattern volume, for the stems' level. Real-time safe.
@@ -294,6 +327,11 @@ impl Engine {
         let cued = cue_pair
             .then(|| cued_track(&staging[..staged * CHANNELS]))
             .flatten();
+        // The cue mix on the input pair goes to the headphones only, and
+        // only while the DN2 says it is there.
+        let cue_input = self.in_locked || cue_pair;
+        let routes = route::locked(self.routes, cue_input);
+        let plan = Plan::new(&routes, cued, !cue_input || cue_pair);
         let mut used = 0;
         let mut made_all = n;
         for (bus, rs) in self.rs.iter_mut().enumerate() {
@@ -302,11 +340,7 @@ impl Engine {
                 (cur < staged).then(|| {
                     let row = &staging[cur * CHANNELS..(cur + 1) * CHANNELS];
                     cur += 1;
-                    if bus == BUS_CUE && !cue_pair {
-                        [0.0; 2]
-                    } else {
-                        bus_frame(bus, row, gain, cued)
-                    }
+                    bus_frame(bus, row, gain, &plan)
                 })
             };
             let out = &mut self.out[bus * 2 * mb..(bus * 2 + 2) * mb];
@@ -371,19 +405,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_groups_are_tracks_1_to_4_5_to_8_9_to_12_and_13_to_16() {
-        let lefts: Vec<Vec<usize>> = (0..GROUPS).map(|g| group_tracks(g).collect()).collect();
-        assert_eq!(lefts[0], [2, 4, 6, 8]);
-        assert_eq!(lefts[1], [10, 12, 14, 16]);
-        assert_eq!(lefts[2], [18, 20, 22, 24]);
-        assert_eq!(lefts[3], [26, 28, 30, 32]);
+    fn plan(cued: Option<usize>) -> Plan {
+        Plan::new(&route::locked(route::default_routes(), true), cued, true)
     }
 
     #[test]
     fn a_group_frame_is_its_four_tracks_times_the_stem_gain() {
         let row: Vec<f32> = (0..CHANNELS).map(|c| c as f32).collect();
-        let f = bus_frame(BUS_GROUP + 1, &row, 0.5, None);
+        let f = bus_frame(BUS_GROUP + 1, &row, 0.5, &plan(None));
         assert_eq!(
             f,
             [
@@ -391,19 +420,72 @@ mod tests {
                 (11.0 + 13.0 + 15.0 + 17.0) * 0.5
             ]
         );
-        assert_eq!(bus_frame(BUS_MAIN, &row, 0.5, None), [0.0, 1.0]);
-        assert_eq!(bus_frame(BUS_CUE, &row, 0.5, None), [20.0, 20.5]);
-        assert_eq!(bus_frame(BUS_RETURNS, &row, 1.0, None), [108.0, 111.0]);
+        assert_eq!(bus_frame(BUS_MAIN, &row, 0.5, &plan(None)), [0.0, 1.0]);
+        assert_eq!(bus_frame(BUS_CUE, &row, 0.5, &plan(None)), [20.0, 20.5]);
+        assert_eq!(
+            bus_frame(BUS_RETURNS, &row, 1.0, &plan(None)),
+            [108.0, 111.0]
+        );
+    }
+
+    /// The buses as the deck made them before the route table: the groups
+    /// four tracks each (the cued one out), the three returns, the cue pair
+    /// only while the DN2 says it is the cue.
+    fn before_routes(bus: usize, row: &[f32], gain: f32, cued: Option<usize>, cue: bool) -> Frame {
+        let pair = |l: usize| [row[l], row[l + 1]];
+        let scaled = |f: Frame| [f[0] * gain, f[1] * gain];
+        let sum = |lefts: &mut dyn Iterator<Item = usize>| {
+            lefts.fold([0.0, 0.0], |acc, l| [acc[0] + row[l], acc[1] + row[l + 1]])
+        };
+        let cued_left = cued.map(|t| TRACK_LEFT + 2 * t);
+        let group = |g: usize| (g * 4..(g + 1) * 4).map(|t| TRACK_LEFT + 2 * t);
+        match bus {
+            BUS_MAIN => pair(MAIN_LEFT),
+            BUS_RETURNS => scaled(sum(&mut [34, 36, 38].into_iter())),
+            BUS_CUE if !cue => [0.0; 2],
+            BUS_CUE => scaled(pair(CUE_LEFT)),
+            g => scaled(sum(
+                &mut group(g - BUS_GROUP).filter(|l| Some(*l) != cued_left)
+            )),
+        }
+    }
+
+    #[test]
+    fn the_default_routes_give_the_buses_bit_for_bit_as_before() {
+        let mut seed = 0x2545_f491_u32;
+        let mut noise = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed as f32 / u32::MAX as f32) * 2.0 - 1.0
+        };
+        for _ in 0..2_000 {
+            let row: Vec<f32> = (0..CHANNELS).map(|_| noise()).collect();
+            let gain = stem_gain(100.0);
+            // A box running Wishes, with and without the cue flag, and a
+            // track cued or none; the input pair is the cue mix there.
+            for (cue, cued) in [(true, None), (true, Some(6)), (false, None)] {
+                let routes = route::locked(route::default_routes(), true);
+                let plan = Plan::new(&routes, cued, cue);
+                for bus in 0..BUSES {
+                    let (now, then) = (
+                        bus_frame(bus, &row, gain, &plan),
+                        before_routes(bus, &row, gain, cued, cue),
+                    );
+                    assert_eq!(now.map(f32::to_bits), then.map(f32::to_bits), "bus {bus}");
+                }
+            }
+        }
     }
 
     #[test]
     fn the_cued_track_leaves_its_group() {
         let row: Vec<f32> = (0..CHANNELS).map(|c| c as f32).collect();
         // Track 6 (index 5) is channels 12/13, in group 2.
-        let f = bus_frame(BUS_GROUP + 1, &row, 1.0, Some(5));
+        let f = bus_frame(BUS_GROUP + 1, &row, 1.0, &plan(Some(5)));
         assert_eq!(f, [10.0 + 14.0 + 16.0, 11.0 + 15.0 + 17.0]);
         assert_eq!(
-            bus_frame(BUS_GROUP, &row, 1.0, Some(5))[0],
+            bus_frame(BUS_GROUP, &row, 1.0, &plan(Some(5)))[0],
             2.0 + 4.0 + 6.0 + 8.0
         );
     }
@@ -460,7 +542,7 @@ mod tests {
     #[test]
     fn a_ring_that_runs_dry_primes_again() {
         let mut e = Engine::new(48_000.0, 256, 256);
-        let target = target_frames(256, 48_000.0) as u64;
+        let target = target_frames(256, 48_000.0, SAFETY_MS) as u64;
         let mut src = Fake {
             written: target + 10,
             pos: 0,
@@ -474,8 +556,10 @@ mod tests {
 
     #[test]
     fn the_latency_is_about_42_ms_at_48k_with_256_frames() {
-        let ms = latency_frames(256, 48_000.0) / 48.0;
+        let ms = latency_frames(256, 48_000.0, SAFETY_MS) / 48.0;
         // 168 + 256 + 1,536 + 64 + 2 frames.
         assert!((ms - 42.2).abs() < 0.1, "{ms} ms");
+        let low = latency_frames(256, 48_000.0, LOW_SAFETY_MS) / 48.0;
+        assert!((ms - low - 24.0).abs() < 0.05, "{low} ms");
     }
 }

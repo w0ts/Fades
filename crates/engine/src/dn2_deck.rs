@@ -4,8 +4,9 @@
 //! Everything here runs on the audio thread: no allocation, no lock.
 
 use fades_dn2::audio::{BUS_CUE, BUS_GROUP, BUS_MAIN, BUS_RETURNS, Engine, GROUPS, IN_RATE};
-use fades_dn2::follow::{Clock, Segment, SyncSink, Time};
+use fades_dn2::follow::{Clock, Segment, SyncSink, TIGHT_LEAD_MS, Time};
 use fades_dn2::ring::FrameSource;
+use fades_dn2::route::{self, Routes};
 use fades_mixer::FilterModel;
 use fades_mixer::stem_strip::{StemControls, StemStrip};
 use std::sync::Arc;
@@ -16,6 +17,46 @@ const BAR_BEATS: f64 = 4.0;
 /// The DN2 plays 3 dB above its own output (the User, 2026-12-20): in the
 /// channel and in the headphones alike. 10^(3/20).
 pub const LEVEL_BOOST: f32 = 1.412_537_5;
+
+/// A DN2 deck's settings, as the engine takes them (`Command::Dn2Tune`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tuning {
+    /// The allowance for late USB transfers in the fill target.
+    pub safety_ms: f32,
+    /// A start may come `TIGHT_LEAD_MS` late and keep its first bar.
+    pub tight_starts: bool,
+    /// The DN2 against the master grid, positive = later.
+    pub shift_ms: f32,
+    /// Where each of the DN2's pairs goes.
+    pub routes: Routes,
+    /// The input pair is the DN2's cue mix (Wishes): the headphones only.
+    pub in_locked: bool,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            safety_ms: fades_dn2::audio::SAFETY_MS,
+            tight_starts: false,
+            shift_ms: 0.0,
+            routes: route::default_routes(),
+            in_locked: false,
+        }
+    }
+}
+
+/// The shift's limits, ms.
+pub const SHIFT_MS: std::ops::RangeInclusive<f32> = -20.0..=20.0;
+
+/// Ring frames a start may come late with these settings (0 = the
+/// stream's own allowance).
+fn reach_frames(tight: bool) -> u32 {
+    if tight {
+        (TIGHT_LEAD_MS / 1000.0 * IN_RATE).round() as u32
+    } else {
+        0
+    }
+}
 
 /// One DN2 deck, built off the audio thread and handed over whole.
 pub struct Dn2Deck {
@@ -37,6 +78,7 @@ pub struct Dn2Deck {
     /// (the app holds the DN2's cue flag); without it the pair is the
     /// DN2's input and never reaches the headphones.
     cue_pair: Option<Arc<AtomicBool>>,
+    tuning: Tuning,
 }
 
 impl std::fmt::Debug for Dn2Deck {
@@ -82,7 +124,19 @@ impl Dn2Deck {
             bypass: buffer(),
             main_share: 1.0,
             cue_pair: None,
+            tuning: Tuning::default(),
         }
+    }
+
+    /// The deck's settings. Real-time safe: a new safety primes the ring
+    /// again (a short silence).
+    pub fn set_tuning(&mut self, tuning: Tuning) {
+        self.audio.set_safety(tuning.safety_ms);
+        self.audio.set_routes(tuning.routes, tuning.in_locked);
+        if let Some(sync) = &self.sync {
+            sync.set_reach(reach_frames(tuning.tight_starts));
+        }
+        self.tuning = tuning;
     }
 
     /// The flag that says the DN2's cue pair carries the cued track.
@@ -105,9 +159,11 @@ impl Dn2Deck {
         self.audio.set_pattern_volume(volume);
     }
 
-    /// How late the DN2's sound is heard, in output frames.
+    /// How late the DN2's sound is heard, in output frames: the ring and,
+    /// with tight starts, the lead a start may come late by.
     pub fn latency_frames(&self) -> f64 {
-        self.audio.latency_frames()
+        let lead = f64::from(reach_frames(self.tuning.tight_starts)) * self.rate / IN_RATE;
+        self.audio.latency_frames() + lead
     }
 
     /// Renders one block into `out` (interleaved stereo): the DN2's main
@@ -121,7 +177,10 @@ impl Dn2Deck {
             .is_some_and(|f| f.load(Ordering::Relaxed));
         self.audio.set_cue_pair(cue_pair);
         self.audio.render(self.source.as_mut(), frames);
-        let want_main = plays_main(&strip.controls());
+        // A pair sent to the headphones is in the DN2's own main: the deck
+        // plays the stems then, which leave it out.
+        let want_main = plays_main(&strip.controls())
+            && !route::leaves_main(&self.tuning.routes, self.tuning.in_locked);
         let stems_needed = !want_main || self.main_share < 1.0;
         if stems_needed {
             for (g, stem) in self.stems.iter_mut().enumerate() {
@@ -197,7 +256,13 @@ impl Dn2Deck {
             loop_beats: None,
         };
         let ratio = IN_RATE / self.rate;
-        let segment = self.clock.block(&time, frames, played, ratio, self.rate);
+        let shift = f64::from(
+            self.tuning
+                .shift_ms
+                .clamp(*SHIFT_MS.start(), *SHIFT_MS.end()),
+        );
+        let heard = played + shift / 1000.0 * IN_RATE;
+        let segment = self.clock.block(&time, frames, heard, ratio, self.rate);
         sync.push(&segment);
     }
 
@@ -214,6 +279,23 @@ impl crate::Renderer {
     /// Puts a DN2 deck on channel `ch`, or takes it off. The channel's live
     /// input and timecode stop; the old deck lets the DN2 go and goes to be
     /// freed.
+    /// A DN2 deck's play or settings; nothing without a deck there.
+    pub(crate) fn dn2_command(&mut self, command: &crate::Command) {
+        match *command {
+            crate::Command::Dn2Play(ch, on) => {
+                if let Some(Some(deck)) = self.dn2.get_mut(ch) {
+                    deck.set_playing(on);
+                }
+            }
+            crate::Command::Dn2Tune(ch, tuning) => {
+                if let Some(Some(deck)) = self.dn2.get_mut(ch) {
+                    deck.set_tuning(tuning);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn set_dn2(&mut self, ch: usize, deck: Option<Box<Dn2Deck>>) {
         if ch >= crate::SLOTS {
             return;
@@ -237,16 +319,18 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     /// A steady DN2: every track at `level`, the returns silent, main what
-    /// the DN2 makes of the tracks at volume 100, the cue pair at `level`.
+    /// the DN2 makes of the tracks at volume 100, the cue pair at `input`.
     struct Steady {
         pos: u64,
         level: f32,
+        input: f32,
     }
 
-    fn channel(c: usize, level: f32) -> f32 {
+    fn channel(c: usize, level: f32, input: f32) -> f32 {
         match c {
             0 | 1 => 16.0 * level * fades_dn2::audio::stem_gain(100.0),
             34..40 => 0.0,
+            40.. => input,
             _ => level,
         }
     }
@@ -262,7 +346,7 @@ mod tests {
             let n = max.min(out.len() / CHANNELS);
             for frame in out[..n * CHANNELS].as_chunks_mut::<CHANNELS>().0 {
                 for (c, x) in frame.iter_mut().enumerate() {
-                    *x = channel(c, self.level);
+                    *x = channel(c, self.level, self.input);
                 }
             }
             self.pos += n as u64;
@@ -287,10 +371,15 @@ mod tests {
     }
 
     fn deck(sink: Option<Sink>) -> Dn2Deck {
+        deck_with(sink, 0.25)
+    }
+
+    fn deck_with(sink: Option<Sink>, input: f32) -> Dn2Deck {
         Dn2Deck::new(
             Box::new(Steady {
                 pos: 0,
                 level: 0.25,
+                input,
             }),
             sink.map(|s| Box::new(s) as Box<dyn SyncSink + Send>),
             48_000.0,
@@ -308,7 +397,7 @@ mod tests {
         let mut strip = StemStrip::new(48_000.0);
         let mut out = vec![0.0; 512];
         d.render(&mut out, &mut strip, FILTER);
-        let main = channel(0, 0.25) * LEVEL_BOOST;
+        let main = channel(0, 0.25, 0.25) * LEVEL_BOOST;
         assert!(
             out.iter().all(|x| (x - main).abs() < 1e-5),
             "{:?}",
@@ -318,7 +407,8 @@ mod tests {
 
     #[test]
     fn a_muted_group_takes_its_tracks_out() {
-        let mut d = deck(None);
+        // A box whose input is silent: the input plays under no stem.
+        let mut d = deck_with(None, 0.0);
         let mut strip = StemStrip::new(48_000.0);
         let mut out = vec![0.0; 512];
         d.render(&mut out, &mut strip, FILTER);
@@ -393,6 +483,110 @@ mod tests {
                 .all(|x| (x - (0.1 + 0.25 * 0.62 * LEVEL_BOOST)).abs() < 0.003),
             "{}",
             cue[0]
+        );
+    }
+
+    /// Blocks of 256 frames until the stems settle; the last frame of the
+    /// deck and of the headphones.
+    fn settled(d: &mut Dn2Deck) -> (f32, f32) {
+        let mut strip = StemStrip::new(48_000.0);
+        let mut out = vec![0.0; 512];
+        for _ in 0..20 {
+            d.render(&mut out, &mut strip, FILTER);
+        }
+        let mut cue = vec![0.0; 512];
+        d.add_cue(&mut cue);
+        (out[511], cue[511])
+    }
+
+    #[test]
+    fn the_default_settings_sound_as_before() {
+        let (mut plain, mut tuned) = (deck(None), deck(None));
+        tuned.set_tuning(Tuning::default());
+        let mut strips = [StemStrip::new(48_000.0), StemStrip::new(48_000.0)];
+        let (mut a, mut b) = (vec![0.0; 512], vec![0.0; 512]);
+        for _ in 0..10 {
+            plain.render(&mut a, &mut strips[0], FILTER);
+            tuned.render(&mut b, &mut strips[1], FILTER);
+            assert_eq!(a, b);
+        }
+    }
+
+    #[test]
+    fn a_track_sent_to_the_headphones_leaves_the_deck() {
+        let gain = fades_dn2::audio::stem_gain(100.0);
+        let mut d = deck_with(None, 0.0);
+        let mut routes = route::default_routes();
+        routes[0] = route::Route::Headphones;
+        d.set_tuning(Tuning {
+            routes,
+            ..Tuning::default()
+        });
+        let (deck, cue) = settled(&mut d);
+        assert!(
+            (deck - 15.0 * 0.25 * gain * LEVEL_BOOST).abs() < 1e-3,
+            "fifteen tracks left: {deck}"
+        );
+        assert!((cue - 0.25 * gain * LEVEL_BOOST).abs() < 1e-4, "{cue}");
+    }
+
+    #[test]
+    fn on_wishes_the_input_is_the_cue_only_while_the_box_says_so() {
+        let tuning = Tuning {
+            in_locked: true,
+            ..Tuning::default()
+        };
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut d = deck_with(None, 0.1).with_cue_pair(Arc::clone(&flag));
+        d.set_tuning(tuning);
+        let (deck, cue) = settled(&mut d);
+        assert_eq!(cue, 0.0, "the box's input stays out of the headphones");
+        let main = channel(0, 0.25, 0.1) * LEVEL_BOOST;
+        assert!((deck - main).abs() < 1e-5, "the DN2's own main: {deck}");
+        flag.store(true, Ordering::Relaxed);
+        let (_, cue) = settled(&mut d);
+        let gain = fades_dn2::audio::stem_gain(100.0);
+        assert!((cue - 0.1 * gain * LEVEL_BOOST).abs() < 1e-4, "{cue}");
+    }
+
+    #[test]
+    fn the_shift_moves_the_dn2_against_the_grid_and_tight_starts_add_latency() {
+        let segment = |shift_ms: f32| {
+            let sink = Sink::default();
+            let mut d = deck(Some(sink.clone()));
+            d.set_tuning(Tuning {
+                shift_ms,
+                ..Tuning::default()
+            });
+            let mut strip = StemStrip::new(48_000.0);
+            let mut out = vec![0.0; 512];
+            d.render(&mut out, &mut strip, FILTER);
+            d.follow(256, 120.0, 9.0);
+            sink.0.lock().unwrap()[0]
+        };
+        let (zero, later) = (segment(0.0), segment(10.0));
+        assert!(
+            (later.frame - zero.frame - 480.0).abs() < 1e-9,
+            "10 ms later"
+        );
+        assert!(
+            (segment(-50.0).frame - zero.frame + 960.0).abs() < 1e-9,
+            "-20 ms at most"
+        );
+        let mut d = deck(None);
+        let before = d.latency_frames();
+        d.set_tuning(Tuning {
+            tight_starts: true,
+            ..Tuning::default()
+        });
+        assert!((d.latency_frames() - before - 1_728.0).abs() < 1e-9);
+        d.set_tuning(Tuning {
+            safety_ms: fades_dn2::audio::LOW_SAFETY_MS,
+            ..Tuning::default()
+        });
+        assert!(
+            (before - d.latency_frames() - 1_152.0).abs() < 1.0,
+            "24 ms less"
         );
     }
 

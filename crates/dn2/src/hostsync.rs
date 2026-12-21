@@ -21,6 +21,8 @@ pub(crate) const SEGMENTS: usize = 128;
 const WORDS: usize = 8;
 pub(crate) const OFF_WRITTEN: usize = 64;
 pub(crate) const OFF_REPORT: usize = 128;
+/// Ring frames a start may come late (tight starts), the deck's word.
+pub(crate) const OFF_REACH: usize = 192;
 const OFF_ENTRIES: usize = 256;
 pub(crate) const LEN: usize = OFF_ENTRIES + SEGMENTS * WORDS * 8;
 
@@ -65,6 +67,10 @@ impl SyncSink for SyncShm {
             self.mem.word64(at + 8 * k).store(*w, Relaxed);
         }
         self.mem.word64(OFF_WRITTEN).store(n + 1, Release);
+    }
+
+    fn set_reach(&self, frames: u32) {
+        self.mem.word64(OFF_REACH).store(u64::from(frames), Relaxed);
     }
 
     fn report(&self) -> Report {

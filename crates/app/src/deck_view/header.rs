@@ -164,6 +164,13 @@ pub(super) fn key_lines(label: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// Whether the header shows its tempo and time readouts: not on an empty
+/// deck, and not on an Overbridge deck (its header is the box's name, and
+/// a line only when something is in the way).
+pub(super) fn shows_readouts(empty: bool, overbridge: bool) -> bool {
+    !empty && !overbridge
+}
+
 pub(crate) fn resulting_key(
     text: Option<&str>,
     keylock: bool,
@@ -416,12 +423,13 @@ impl DeckView {
                 // column with more switched on than its lines hold goes on
                 // in a further column beside it, so none is dropped.
                 let readouts = self.parts.readouts;
+                let readouts_shown = shows_readouts(empty, self.dn2.look.is_some());
                 for (gap, width, column) in [
                     (0.0, 88.0, &Readout::TEMPO_COLUMN[..]),
                     (8.0, 84.0, &Readout::TIME_COLUMN[..]),
                 ]
                 .into_iter()
-                .filter(|_| !empty)
+                .filter(|_| readouts_shown)
                 {
                     let lines = if small { 1 } else { 3 };
                     let shown = readouts.column(column, most);
@@ -915,5 +923,27 @@ mod tests {
         assert_eq!(cover_hint(false, false), None);
         assert!(cover_hint(true, false).is_some_and(|h| h.starts_with("Drag")));
         assert_eq!(cover_hint(true, true), Some("Load a file…"));
+    }
+
+    #[test]
+    fn an_overbridge_header_is_its_name_and_a_line_only_for_trouble() {
+        use crate::dn2::{Link, Look};
+        assert!(shows_readouts(false, false));
+        assert!(!shows_readouts(false, true), "no time, tempo or pitch");
+        assert!(!shows_readouts(true, false));
+        let look = |link: Link, playing: bool| Look {
+            link,
+            playing,
+            name: "Digitone II".into(),
+            ..Look::default()
+        };
+        assert_eq!(look(Link::Playing, true).text(), "");
+        assert_eq!(look(Link::Playing, false).text(), "");
+        assert_eq!(look(Link::Off, false).text(), "");
+        let gone = "The box's sound stopped.".to_string();
+        assert_eq!(look(Link::Trouble(gone.clone()), true).text(), gone);
+        let waiting = "Waiting for the box…".to_string();
+        assert_eq!(look(Link::Starting(waiting.clone()), false).text(), waiting);
+        assert_eq!(look(Link::Playing, true).title(), "Digitone II");
     }
 }
