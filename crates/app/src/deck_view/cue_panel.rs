@@ -1,5 +1,5 @@
 use crate::toolkit::Space;
-use eframe::egui::{self, Button, Rect, Response, Sense, TextEdit, Ui, pos2, vec2};
+use eframe::egui::{self, Rect, Response, Sense, TextEdit, Ui, pos2, vec2};
 use fades_control::Action;
 use fades_engine::{CueKind, DeckState};
 use fades_library::CuePoint;
@@ -155,7 +155,7 @@ impl DeckView {
             ui.spacing_mut().item_spacing.x = 4.0;
             let h = 24.0;
             if ui
-                .add_sized(vec2(28.0, h), Button::new("⏮"))
+                .add(toolkit::Button::icon(toolkit::Icon::ToStart).size(vec2(28.0, h)))
                 .on_hover_text(tr("Previous cue"))
                 .clicked()
             {
@@ -165,7 +165,7 @@ impl DeckView {
                 }));
             }
             if ui
-                .add_sized(vec2(28.0, h), Button::new("⏭"))
+                .add(toolkit::Button::icon(toolkit::Icon::ToEnd).size(vec2(28.0, h)))
                 .on_hover_text(tr("Next cue"))
                 .clicked()
             {

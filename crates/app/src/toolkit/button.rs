@@ -45,6 +45,11 @@ impl From<bool> for Lit {
 pub enum Icon {
     Play,
     Pause,
+    /// An upright bar, a solid triangle pointing left against it: back to
+    /// the start.
+    ToStart,
+    /// The same, mirrored: on to the end (or the next one).
+    ToEnd,
     Headphones,
     /// Two arrows chasing each other round: start again in step.
     Sync,
@@ -568,6 +573,8 @@ pub fn paint_icon(painter: &Painter, c: Pos2, icon: Icon, ink: Color32) {
     match icon {
         Icon::Play => icons::play(painter, c, ink),
         Icon::Pause => icons::pause(painter, c, ink),
+        Icon::ToStart => icons::to_edge(painter, c, ink, -1.0),
+        Icon::ToEnd => icons::to_edge(painter, c, ink, 1.0),
         Icon::Headphones => paint_headphones(painter, c, ink),
         Icon::Sync => paint_sync(painter, c, ink),
         Icon::Link => paint_link(painter, c, ink),

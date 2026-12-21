@@ -414,6 +414,26 @@ pub fn play(painter: &Painter, c: Pos2, ink: Color32) {
     ));
 }
 
+/// An upright bar with a solid triangle against it, pointing to it: `dir`
+/// -1 points left (back to the start), 1 right (on to the end).
+pub fn to_edge(painter: &Painter, c: Pos2, ink: Color32, dir: f32) {
+    let h = 6.0;
+    painter.rect_filled(
+        Rect::from_center_size(pos2(c.x + dir * h, c.y), vec2(2.5, h * 2.0)),
+        0.0,
+        ink,
+    );
+    painter.add(Shape::convex_polygon(
+        vec![
+            pos2(c.x - dir * h, c.y - h),
+            pos2(c.x + dir * h * 0.6, c.y),
+            pos2(c.x - dir * h, c.y + h),
+        ],
+        ink,
+        Stroke::NONE,
+    ));
+}
+
 pub fn pause(painter: &Painter, c: Pos2, ink: Color32) {
     for dx in [-4.0, 4.0] {
         painter.rect_filled(

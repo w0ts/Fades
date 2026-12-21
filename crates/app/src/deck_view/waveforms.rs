@@ -593,7 +593,7 @@ impl DeckView {
                     }
                 }
                 if ui
-                    .add_sized(vec2(26.0, tall), Button::new("⏮"))
+                    .add(toolkit::Button::icon(toolkit::Icon::ToStart).size(vec2(26.0, tall)))
                     .on_hover_text(crate::i18n::tr("Back to the start"))
                     .clicked()
                 {
