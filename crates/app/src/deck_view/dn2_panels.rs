@@ -9,6 +9,7 @@ use eframe::egui::{self, Ui, vec2};
 use fades_dn2::audio::{SAFETY_MS, SAFETY_RANGE};
 use fades_dn2::route::{self, PAIRS, Route};
 use fades_dn2::usb::transfer;
+use fades_engine::dn2_deck::{BOOST_DB, BOOST_RANGE};
 
 use super::DeckView;
 use super::dvs_calibration::slider;
@@ -148,6 +149,17 @@ fn settings_body(
     popup::hint(
         ui,
         "Room for late USB transfers: less is heard sooner, more never drops out.",
+    );
+    ui.add_space(Space::S);
+    popup::field(ui, "Gain boost", |ui| {
+        let range = (BOOST_RANGE, BOOST_DB);
+        slider(ui, &mut s.boost_db, range, SLIDER, &|v| {
+            format!("+{v:.1} dB")
+        });
+    });
+    popup::hint(
+        ui,
+        "The box's level above its own output, in the deck and the headphones.",
     );
     ui.add_space(Space::S);
     popup::field(ui, "USB transfer", |ui| {

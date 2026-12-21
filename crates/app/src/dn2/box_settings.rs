@@ -11,7 +11,7 @@ use std::time::Duration;
 use fades_dn2::audio::{SAFETY_MS, SAFETY_RANGE};
 use fades_dn2::route::{self, PAIRS, Route, Routes};
 use fades_dn2::usb::{BoxId, transfer};
-use fades_engine::dn2_deck::{Tuning, lead_ms};
+use fades_engine::dn2_deck::{BOOST_DB, BOOST_RANGE, Tuning, lead_ms};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The latency switch of a Digitone II: Normal gives a start that reaches
@@ -98,6 +98,8 @@ pub struct BoxSettings {
     /// The latency switch (`Latency`): Normal = tight starts.
     pub tight_starts: bool,
     pub routes: Routes,
+    /// The box's level above its own output, dB (`BOOST_RANGE`).
+    pub boost_db: f32,
 }
 
 impl Default for BoxSettings {
@@ -107,6 +109,7 @@ impl Default for BoxSettings {
             transfer_blocks: transfer::DEFAULT_BLOCKS,
             tight_starts: false,
             routes: route::default_routes(),
+            boost_db: BOOST_DB,
         }
     }
 }
@@ -124,6 +127,12 @@ impl BoxSettings {
         Self {
             safety_ms: safety.clamp(*SAFETY_RANGE.start(), *SAFETY_RANGE.end()),
             transfer_blocks: transfer::allowed(self.transfer_blocks),
+            boost_db: if self.boost_db.is_finite() {
+                self.boost_db
+                    .clamp(*BOOST_RANGE.start(), *BOOST_RANGE.end())
+            } else {
+                BOOST_DB
+            },
             ..self
         }
     }
@@ -158,6 +167,7 @@ impl BoxSettings {
             return Tuning {
                 safety_ms: s.safety_ms,
                 transfer_blocks: s.transfer_blocks,
+                boost_db: s.boost_db,
                 ..Tuning::default()
             };
         }
@@ -167,6 +177,7 @@ impl BoxSettings {
             tight_starts: s.tight_starts,
             routes: s.routes(wishes),
             in_locked: wishes,
+            boost_db: s.boost_db,
         }
     }
 
@@ -205,6 +216,7 @@ impl BoxSettings {
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(d.tight_starts),
             routes,
+            boost_db: number("boost_db", d.boost_db),
         }
         .clamped()
     }
@@ -220,6 +232,7 @@ impl Serialize for BoxSettings {
             "transfer_blocks": self.transfer_blocks,
             "tight_starts": self.tight_starts,
             "routes": routes,
+            "boost_db": self.boost_db,
         })
         .serialize(serializer)
     }
@@ -255,6 +268,26 @@ pub fn of(saved: &BTreeMap<String, BoxSettings>, id: &BoxId) -> BoxSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gain_boost_is_kept_read_tolerantly_and_reaches_every_box() {
+        let old: BoxSettings = serde_json::from_str(r#"{"safety_ms": 8}"#).unwrap();
+        assert!(
+            (old.boost_db - BOOST_DB).abs() < f32::EPSILON,
+            "an old save: +3 dB"
+        );
+        let loud = BoxSettings {
+            boost_db: 9.0,
+            ..BoxSettings::default()
+        };
+        let back: BoxSettings =
+            serde_json::from_str(&serde_json::to_string(&loud).unwrap()).unwrap();
+        assert!((back.boost_db - 9.0).abs() < f32::EPSILON);
+        let wild: BoxSettings = serde_json::from_str(r#"{"boost_db": 99}"#).unwrap();
+        assert!((wild.boost_db - 12.0).abs() < f32::EPSILON, "capped");
+        assert!((loud.tuning(false, false).boost_db - 9.0).abs() < f32::EPSILON);
+        assert!((loud.tuning(true, true).boost_db - 9.0).abs() < f32::EPSILON);
+    }
 
     fn dn2(serial: &str) -> BoxId {
         BoxId {
@@ -341,6 +374,7 @@ mod tests {
             transfer_blocks: 12,
             tight_starts: true,
             routes,
+            boost_db: BOOST_DB,
         };
         let text = serde_json::to_string(&s).unwrap();
         assert!(text.contains("\"transfer_blocks\":12"), "{text}");
@@ -412,6 +446,7 @@ mod tests {
             transfer_blocks: 12,
             tight_starts: true,
             routes,
+            boost_db: BOOST_DB,
         };
         let wishes = s.tuning(true, true);
         assert_eq!(wishes.routes[route::IN], Route::Headphones);
