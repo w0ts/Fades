@@ -1,7 +1,9 @@
 //! The boxes plugged in (`Watch`: on USB, and a DN2's MIDI port), and the
 //! Wishes keeper's requests and answers over the DN2's MIDI port
 //! (`KeeperPort`), which keep the DN2 in its Overbridge mode while a deck
-//! uses it.
+//! uses it. Whether the box runs Wishes is told by Wishes' own rule
+//! (`firmware`) and the keeper is Wishes' own (`wishmidi::UsbModeKeeper`);
+//! the port, the cue lease and the BUILDINFO question are Fades'.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,11 +15,11 @@ use fades_dn2::usb::{BoxId, boxes_on_usb};
 use fades_dn2::wishes::buildinfo::BuildInfoAsk;
 use fades_dn2::wishes::cue_lease::CueLease;
 use fades_dn2::wishes::frame;
-use fades_dn2::wishes::keeper::{KeeperConfig, KeeperState, UsbModeKeeper};
-use fades_dn2::wishes::probe::{Firmware, Probe};
-use fades_dn2::wishes::usbmode::{CMD_USB_MODE, REPLY_TIMEOUT, UsbModeRequest};
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
+use wishmidi::usbmode::{CMD_USB_MODE, REPLY_TIMEOUT, UsbModeRequest};
+use wishmidi::{KeeperConfig, KeeperState, UsbModeKeeper};
 
+use super::firmware::{self, Detect, Firmware};
 use super::{is_dn2_port, offered_boxes};
 use crate::i18n::tr;
 
@@ -105,7 +107,7 @@ fn open(answers: &Sender<Vec<u8>>) -> Option<Open> {
     Some(Open { out, _input: input })
 }
 
-/// The box's port: first the probe asks whether it runs Wishes; only then
+/// The box's port: first `firmware::Detect` asks whether it runs Wishes; only then
 /// the keeper (which holds a Wishes box in its Overbridge mode) and the cue
 /// flag run. A box without Wishes is sent nothing more. Call `step` often
 /// (every 50 ms or so).
@@ -113,8 +115,8 @@ pub struct KeeperPort {
     /// The box may run Wishes (a Digitone II): its port is used. Another
     /// box's never is.
     port: bool,
-    probe: Probe,
-    /// What a Wishes box runs (asked once the probe knows).
+    detect: Detect,
+    /// What a Wishes box runs (asked once the detection knows).
     build: BuildInfoAsk,
     /// The keeper was started or woken for the port as it is now open.
     woken: bool,
@@ -153,7 +155,7 @@ impl KeeperPort {
         let (tx, rx) = channel();
         Self {
             port,
-            probe: Probe::new(),
+            detect: Detect::new(),
             build: BuildInfoAsk::default(),
             woken: false,
             keeper: UsbModeKeeper::new(KeeperConfig::default(), Instant::now()),
@@ -177,10 +179,10 @@ impl KeeperPort {
         if !self.port {
             return String::new();
         }
-        match self.probe.firmware() {
+        match self.detect.firmware() {
             Firmware::Asking => tr("Asking the box…").to_string(),
             Firmware::Wishes => self.keeper.message(),
-            Firmware::Other => String::new(),
+            Firmware::Stock => String::new(),
         }
     }
 
@@ -190,16 +192,16 @@ impl KeeperPort {
     pub fn ready(&self) -> bool {
         !self.port
             || self.open.is_some()
-                && match self.probe.firmware() {
+                && match self.detect.firmware() {
                     Firmware::Asking => false,
                     Firmware::Wishes => *self.keeper.state() == KeeperState::Running,
-                    Firmware::Other => true,
+                    Firmware::Stock => true,
                 }
     }
 
     /// The box answered that it runs Wishes.
     pub(super) fn wishes(&self) -> bool {
-        self.probe.firmware() == Firmware::Wishes
+        self.detect.firmware() == Firmware::Wishes
     }
 
     /// What the box runs, once known (`None` while it is asked): a box
@@ -209,14 +211,7 @@ impl KeeperPort {
         if !self.port {
             return Some(crate::snapshots::Facts::default());
         }
-        match self.probe.firmware() {
-            Firmware::Asking => None,
-            Firmware::Other => Some(crate::snapshots::Facts::default()),
-            Firmware::Wishes => self.build.done().then(|| crate::snapshots::Facts {
-                wishes: true,
-                build: self.build.info().cloned(),
-            }),
-        }
+        firmware::facts(self.detect.firmware(), self.build.done(), self.build.info())
     }
 
     /// The flag the engine's deck reads: the cue pair is the cue.
@@ -250,7 +245,7 @@ impl KeeperPort {
             (true, false) => {
                 self.open = None;
                 // It may come back with another firmware: ask again then.
-                self.probe = Probe::new();
+                self.detect = Detect::new();
                 self.build = BuildInfoAsk::default();
                 self.woken = false;
                 if self.started {
@@ -286,12 +281,13 @@ impl KeeperPort {
         }
         self.wake(now);
         while let Ok(message) = self.rx.try_recv() {
-            if let Some(reply) = frame::decode_reply(&message) {
+            if let Some(reply) = wishmidi::frame::decode_reply(&message) {
                 if reply.cmd == CMD_USB_MODE {
                     self.sent_at = None;
                 }
                 let r = self.keeper.on_frame_reply(now, &reply);
                 self.send(r);
+                let reply = fades_reply(reply);
                 let on = self.lease.on_reply(&reply);
                 self.send_raw(on);
                 self.build.on_reply(&reply);
@@ -320,22 +316,22 @@ impl KeeperPort {
         }
     }
 
-    /// While the port is open and the probe still asks: its HELLO, and the
-    /// answers, which only the probe reads until it knows.
+    /// While the port is open and the detection still asks: its questions,
+    /// and the answers, which only the detection reads until it knows.
     fn ask(&mut self, now: Instant) {
-        if self.open.is_none() || self.probe.firmware() != Firmware::Asking {
+        if self.open.is_none() || self.detect.firmware() != Firmware::Asking {
             return;
         }
         while let Ok(message) = self.rx.try_recv() {
-            if let Some(reply) = frame::decode_reply(&message) {
-                self.probe.on_reply(&reply);
+            if let Some(reply) = wishmidi::frame::decode_reply(&message) {
+                self.detect.on_reply(&reply);
             }
         }
-        let hello = self.probe.tick(now);
-        self.send_raw(hello);
-        match self.probe.firmware() {
+        let question = self.detect.tick(now);
+        self.send_raw(question);
+        match self.detect.firmware() {
             Firmware::Wishes => log::info!("DN2: the box runs Wishes"),
-            Firmware::Other => log::info!("DN2: the box runs no Wishes: no Wishes requests"),
+            Firmware::Stock => log::info!("DN2: the box runs stock firmware: no Wishes requests"),
             Firmware::Asking => {}
         }
     }
@@ -372,5 +368,15 @@ impl KeeperPort {
             std::thread::sleep(Duration::from_millis(50));
             self.step();
         }
+    }
+}
+
+/// A Wishes answer as Fades' own cue lease and BUILDINFO question read it.
+fn fades_reply(reply: wishmidi::frame::Reply) -> frame::Reply {
+    frame::Reply {
+        seq: reply.seq,
+        cmd: reply.cmd,
+        status: reply.status,
+        data: reply.data,
     }
 }

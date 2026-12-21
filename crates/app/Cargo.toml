@@ -164,6 +164,8 @@ files = { "../../packaging/linux/99-fades.rules" = "lib/udev/rules.d/99-fades.ru
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 dn2ui = { path = "../../vendor/dn2-wishes/app/crates/dn2ui" }
 dn2d = { path = "../../vendor/dn2-wishes/app/crates/dn2d" }
+# Wishes' own detection requests and USB-mode keeper (the DN2's MIDI port).
+wishmidi = { path = "../../vendor/dn2-wishes/app/crates/wishmidi" }
 
 # The saved kit the tests' Digitone II editor reads (no DN2): same licence.
 [target.'cfg(any(target_os = "macos", windows))'.dev-dependencies]

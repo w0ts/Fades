@@ -24,6 +24,8 @@ mod dn2d_link;
 #[cfg(target_os = "macos")]
 pub mod editor;
 pub mod editor_rules;
+#[cfg(target_os = "macos")]
+pub mod firmware;
 pub mod master;
 #[cfg(target_os = "macos")]
 mod port;
@@ -780,23 +782,44 @@ impl Runtime {
                 session.want_deck(rate, block);
             }
             for event in session.events() {
-                match event {
-                    session::Event::Link(link) => self.take_link(d, link),
-                    session::Event::Name(name) => self.names[d] = name,
-                    session::Event::Wishes(on) => self.wishes[d] = on,
-                    session::Event::Facts(facts) => self.facts[d] = facts,
-                    session::Event::Deck(deck) => {
-                        out.push(Command::Dn2(d, Some(deck)));
-                        out.push(Command::Dn2Play(d, self.playing[d]));
-                        if let Some(tuning) = self.tunings[d] {
-                            out.push(Command::Dn2Tune(d, tuning));
-                        }
-                        self.links[d] = Link::Playing;
-                    }
-                    session::Event::NoDeck => out.push(Command::Dn2(d, None)),
-                }
+                self.take_event(d, event, out);
             }
         }
+    }
+
+    /// What deck `d`'s session told.
+    fn take_event(&mut self, d: usize, event: session::Event, out: &mut Vec<Command>) {
+        match event {
+            session::Event::Link(link) => self.take_link(d, link),
+            session::Event::Name(name) => self.names[d] = name,
+            session::Event::Wishes(on) => self.wishes[d] = on,
+            session::Event::Facts(facts) => self.facts[d] = facts,
+            session::Event::Deck(deck) => {
+                out.push(Command::Dn2(d, Some(deck)));
+                out.push(Command::Dn2Play(d, self.playing[d]));
+                if let Some(tuning) = self.tunings[d] {
+                    out.push(Command::Dn2Tune(d, tuning));
+                }
+                self.links[d] = Link::Playing;
+            }
+            session::Event::NoDeck => out.push(Command::Dn2(d, None)),
+        }
+    }
+
+    /// What a session tells once its box's firmware is detected, as the
+    /// tests tell it: whether it runs Wishes, then what it runs.
+    #[cfg(test)]
+    pub fn told_firmware(
+        &mut self,
+        d: usize,
+        detected: firmware::Firmware,
+        build: Option<&fades_dn2::wishes::buildinfo::BuildInfo>,
+    ) {
+        let mut out = Vec::new();
+        let wishes = detected == firmware::Firmware::Wishes;
+        self.take_event(d, session::Event::Wishes(wishes), &mut out);
+        let facts = firmware::facts(detected, true, build);
+        self.take_event(d, session::Event::Facts(facts), &mut out);
     }
 }
 
