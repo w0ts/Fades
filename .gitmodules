@@ -1,0 +1,4 @@
+[submodule "vendor/dn2-wishes"]
+	path = vendor/dn2-wishes
+	url = https://github.com/w0ts/dn2-wishes.git
+	branch = wishes-2.0

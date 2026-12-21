@@ -110,6 +110,9 @@ jobs:
       DEVELOPER_ID: ${{ secrets.MACOS_CERTIFICATE_P12 != '' && secrets.MACOS_CERTIFICATE_PWD != '' && secrets.DEVELOPER_ID_APP != '' }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          # The Overbridge box code comes from the Wishes app.
+          submodules: true
 
       # The bash steps need Git's bash, which the Windows machine's runner
       # service does not have on its PATH.

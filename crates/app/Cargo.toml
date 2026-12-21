@@ -157,3 +157,10 @@ minimum-system-version = "12.0"
 [package.metadata.packager.deb]
 depends = ["libasound2"]
 files = { "../../packaging/linux/99-fades.rules" = "lib/udev/rules.d/99-fades.rules" }
+
+# The Overbridge box and its editor, from the Wishes app (dual-licensed
+# AGPL-3.0-or-later OR GPL-3.0-or-later; used here under the GPL). Only
+# where Overbridge decks exist: macOS and Windows.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+dn2ui = { path = "../../vendor/dn2-wishes/app/crates/dn2ui" }
+dn2d = { path = "../../vendor/dn2-wishes/app/crates/dn2d" }
