@@ -539,12 +539,24 @@ impl Sync {
             }
         }
         if self.state.auto {
-            self.closest_deck(candidates, on_air).or_else(|| {
-                self.state
-                    .master
-                    .filter(|&m| m < candidates.len())
-                    .filter(|&m| candidates[m].loaded && !candidates[m].playing)
-            })
+            // Starting at its own tempo, a deck that plays while none on
+            // air does leads, faders down or not: else it would follow the
+            // tempo the clock kept from before.
+            let any_air = [true; MAX_DECKS];
+            let heard_or_alone = || {
+                self.rules
+                    .own_tempo_start
+                    .then(|| self.closest_deck(candidates, &any_air[..candidates.len()]))
+                    .flatten()
+            };
+            self.closest_deck(candidates, on_air)
+                .or_else(heard_or_alone)
+                .or_else(|| {
+                    self.state
+                        .master
+                        .filter(|&m| m < candidates.len())
+                        .filter(|&m| candidates[m].loaded && !candidates[m].playing)
+                })
         } else {
             None
         }

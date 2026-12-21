@@ -614,6 +614,35 @@ fn only_decks_on_air_lead_when_asked() {
 }
 
 #[test]
+fn with_own_tempo_start_a_deck_started_alone_off_air_plays_its_tempo() {
+    let mut decks = [deck(130.0, 0.0), deck(128.0, 0.0)];
+    let mut sync = Sync::default();
+    sync.handle(Command::SetOwnTempoStart(true));
+    sync.handle(Command::SetOnAirOnly(true));
+    sync.handle(Command::SetClockBpm(166.0));
+    decks[0].handle(DeckCommand::Play);
+    for _ in 0..8 {
+        sync.update(&mut decks, &[false, false], BLOCK, RATE);
+    }
+    assert!(
+        (decks[0].state().tempo - 1.0).abs() < 1e-9,
+        "its own 130 BPM, not the clock's 166: {}",
+        decks[0].state().tempo
+    );
+    assert_eq!(sync.state().master, Some(0), "nothing else plays: it leads");
+    decks[1].handle(DeckCommand::Play);
+    for _ in 0..8 {
+        sync.update(&mut decks, &[true, false], BLOCK, RATE);
+    }
+    assert_eq!(
+        sync.state().master,
+        Some(0),
+        "an off-air start does not take over"
+    );
+    assert!((decks[1].state().tempo - 130.0 / 128.0).abs() < 0.011);
+}
+
+#[test]
 fn a_deck_out_of_range_does_not_lead() {
     let mut decks = [deck(320.0, 0.0)];
     let mut sync = unsynced();

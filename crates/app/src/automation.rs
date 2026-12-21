@@ -93,6 +93,9 @@ pub const RAMP_BARS: [u32; 5] = [2, 4, 8, 16, 32];
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AutomationSettings {
+    /// Not kept: every start is Off, whatever the mode was when the app
+    /// closed (a mode saved by an earlier version is ignored).
+    #[serde(skip)]
     pub mode: Mode,
     /// The transition's length, in bars, when it is not automatic (and for
     /// tracks without a section map: each phase of the fade).
@@ -328,12 +331,18 @@ mod tests {
     }
 
     #[test]
-    fn modes_are_saved_by_their_names() {
+    fn the_mode_always_starts_off() {
         let s = serde_json::to_string(&Mode::AutoDj).unwrap();
         assert_eq!(s, "\"auto\"");
+        let on = AutomationSettings {
+            mode: Mode::PlayCue,
+            ..AutomationSettings::default()
+        };
+        let saved = serde_json::to_string(&on).unwrap();
+        assert!(!saved.contains("mode"), "{saved}");
         let back: AutomationSettings =
             serde_json::from_str(r#"{"mode": "automix", "ramp_bars": 8}"#).unwrap();
-        assert_eq!((back.mode, back.ramp_bars), (Mode::AutoMix, 8));
+        assert_eq!((back.mode, back.ramp_bars), (Mode::Off, 8));
         assert!(back.auto_length, "older files: the automatic length");
         assert_eq!(back.style, None);
         let old: AutomationSettings = serde_json::from_str("{}").unwrap();
@@ -356,8 +365,8 @@ mod tests {
                 .unwrap();
         assert_eq!(
             (later.mode, later.style, later.ramp_bars),
-            (Mode::AutoDj, None, 16),
-            "the rest of the settings kept"
+            (Mode::Off, None, 16),
+            "the rest of the settings kept; the mode starts off"
         );
         let setup = forced.setup(true);
         assert_eq!((setup.auto_length, setup.fixed_bars), (false, 4));

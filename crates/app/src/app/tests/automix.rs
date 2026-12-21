@@ -485,7 +485,11 @@ fn settings_saved_before_the_automatic_transition_still_read() {
     let (settings, rejected) = crate::prefs::Settings::from_json(text);
     assert!(rejected.is_empty(), "{rejected:?}");
     let a = settings.automation;
-    assert_eq!((a.mode, a.ramp_bars), (Mode::AutoDj, 8));
+    assert_eq!(
+        (a.mode, a.ramp_bars),
+        (Mode::Off, 8),
+        "a saved mode is not kept"
+    );
     assert!(a.auto_length, "the length is automatic");
     assert_eq!(a.style, None, "the style too");
 }
