@@ -62,7 +62,7 @@ impl FakeDn2 {
         let mut cfg = Config::in_dir(dir.path().to_path_buf());
         cfg.idle_exit = None;
         cfg.retry = Duration::from_millis(100);
-        cfg.recall = recall_allow(Allow::WhereTold);
+        cfg.recall = recall_allow(Allow::ByFirmware);
         cfg.stream = StreamOptions::default();
         let (backend, fake) = FakeBackend::new();
         fake.set_project(&held.to_wire(Trailers::Keep).unwrap(), OnSet::Load);
@@ -125,7 +125,7 @@ fn plan(trailers: Trailers) -> LoadPlan {
 
 #[test]
 fn wishes_own_word_stays_and_no_word_copies_and_loads() {
-    assert_eq!(recall_allow(Allow::WhereTold), Allow::CopyAndLoad);
+    assert_eq!(recall_allow(Allow::ByFirmware), Allow::CopyAndLoad);
     for set in [Allow::Off, Allow::Copy, Allow::CopyAndLoad] {
         assert_eq!(recall_allow(set), set);
     }

@@ -44,10 +44,11 @@ const LOAD_FILE: &str = "load.dn2r";
 /// What Fades' dn2d may do with a box's project: what the User set for
 /// Wishes when they set something ("off", "copy", "load"), else copies and
 /// loads on every firmware, as the deck's snapshots always did (Wishes'
-/// own default leaves stock alone; Fades asks before every load).
+/// own default leaves a Wishes that cannot tell how a load ended alone;
+/// Fades asks before every load).
 pub fn recall_allow(set: Allow) -> Allow {
     match set {
-        Allow::WhereTold => Allow::CopyAndLoad,
+        Allow::ByFirmware => Allow::CopyAndLoad,
         other => other,
     }
 }
