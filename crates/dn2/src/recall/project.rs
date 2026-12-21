@@ -16,8 +16,9 @@ pub const IMAGE_LEN: usize = 12_890_116;
 /// Digitone II image bytes +4..+8. Other versions have another layout:
 /// refused.
 pub const STORAGE_VERSION: u32 = 5;
-const IMAGE_MAGIC: [u8; 4] = [0xbe, 0xef, 0xba, 0xce];
-const IMAGE_END: [u8; 4] = [0xba, 0xce, 0xf0, 0x0c];
+/// A Digitone II image's first and last four bytes.
+pub const IMAGE_MAGIC: [u8; 4] = [0xbe, 0xef, 0xba, 0xce];
+pub const IMAGE_END: [u8; 4] = [0xba, 0xce, 0xf0, 0x0c];
 /// The mark of a firmware that adds trailers, in free bytes of the
 /// project's settings.
 const MARK_AT: usize = 12_836_864 + 558;

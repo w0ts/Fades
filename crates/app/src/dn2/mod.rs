@@ -30,6 +30,8 @@ pub mod master;
 #[cfg(target_os = "macos")]
 mod port;
 #[cfg(target_os = "macos")]
+pub mod recall_dn2d;
+#[cfg(target_os = "macos")]
 mod session;
 pub mod snapshot_job;
 
@@ -289,6 +291,11 @@ pub struct Runtime {
     loaded: [Option<String>; DECKS],
     #[cfg(target_os = "macos")]
     jobs: [Option<snapshot_job::Job>; DECKS],
+    /// The folder of the dn2d a Digitone II's snapshot work goes through
+    /// (`None`: Fades' own, in its usual place). The tests' runtime runs
+    /// snapshot work only when it has one (a fake DN2's).
+    #[cfg(target_os = "macos")]
+    dn2d_dir: Option<std::path::PathBuf>,
     /// The work the tests' runtime was asked for (it starts none).
     #[cfg(test)]
     asked: Vec<(usize, snapshot_job::Ask)>,
@@ -339,6 +346,16 @@ impl Runtime {
             })
             .collect();
         Self::detached_with_ids(boxes)
+    }
+
+    /// The tests' runtime with a Digitone II plugged in whose snapshot work
+    /// goes through the dn2d in `dir` (a fake DN2's).
+    #[cfg(all(test, target_os = "macos"))]
+    pub fn detached_on_dn2d(dir: std::path::PathBuf) -> Self {
+        Self {
+            dn2d_dir: Some(dir),
+            ..Self::detached(true)
+        }
     }
 
     /// The tests' runtime with these boxes plugged in.
@@ -535,15 +552,24 @@ impl Runtime {
         };
         #[cfg(test)]
         self.asked.push((d, ask.clone()));
-        if self.detached {
-            return;
-        }
         #[cfg(target_os = "macos")]
         {
-            self.jobs[d] = Some(snapshot_job::Job::start(id, ask));
+            if self.detached && self.dn2d_dir.is_none() {
+                return;
+            }
+            let via = match path_for(&id) {
+                Path::Dn2d => snapshot_job::Via::Dn2d(
+                    self.dn2d_dir.clone().unwrap_or_else(dn2d_link::dn2d_dir),
+                ),
+                Path::Usb => snapshot_job::Via::Usb,
+            };
+            self.jobs[d] = Some(snapshot_job::Job::start(id, ask, via));
         }
         #[cfg(not(target_os = "macos"))]
         {
+            if self.detached {
+                return;
+            }
             let _ = (id, ask);
             self.work[d] = Work::Trouble(tr("Snapshots need macOS for now.").to_string());
         }
@@ -763,10 +789,10 @@ impl Runtime {
     }
 
     fn poll_mac(&mut self, output: Option<(u32, u32)>, out: &mut Vec<Command>) {
+        self.poll_jobs();
         if self.detached {
             return;
         }
-        self.poll_jobs();
         let watch = self.watch.get_or_insert_with(port::Watch::start);
         let boxes = watch.boxes();
         self.take_boxes(boxes);

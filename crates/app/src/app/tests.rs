@@ -39,6 +39,8 @@ mod dn2_editor;
 mod dn2_firmware;
 mod dn2_master;
 mod dn2_snapshots;
+#[cfg(target_os = "macos")]
+mod dn2_snapshots_dn2d;
 mod drop_on_deck;
 mod dvs_calibration;
 mod dvs_deck;

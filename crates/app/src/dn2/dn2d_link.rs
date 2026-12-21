@@ -60,14 +60,23 @@ pub fn stream_options(blocks: usize, safety_ms: f32) -> StreamOptions {
 
 /// The settings Fades' own dn2d runs with: the usual place (so the Wishes
 /// app finds it, and is told Fades holds the DN2), never exiting by
-/// itself, `stream`, and the master clock's tempo, phase, start and stop
-/// sent to the DN2.
+/// itself, `stream`, the master clock's tempo, phase, start and stop sent
+/// to the DN2, and its recall as the deck's snapshots need it
+/// (`recall_dn2d::recall_allow`).
 pub fn host_config(stream: StreamOptions) -> Config {
+    let usual = embedded::host_config();
     Config {
         stream,
         sync: dn2d::follow::Allow::Song,
-        ..embedded::host_config()
+        recall: super::recall_dn2d::recall_allow(usual.recall),
+        ..usual
     }
+}
+
+/// The folder of Fades' own dn2d (its socket, and the files of its
+/// recall).
+pub fn dn2d_dir() -> std::path::PathBuf {
+    dn2d::paths::default_dir()
 }
 
 /// Why Fades' dn2d did not start because another one runs.

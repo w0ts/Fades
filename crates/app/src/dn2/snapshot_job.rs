@@ -1,7 +1,9 @@
 //! A deck's snapshot work: saving the box's project as a snapshot, or
 //! loading one onto it. The work runs on a thread of its own (it waits on
 //! USB for seconds), never on the UI or audio thread; the deck shows how
-//! far it is and how it ended, in plain words.
+//! far it is and how it ended, in plain words. A Digitone II's work goes
+//! through the Wishes daemon that holds the box (`Via::Dn2d`,
+//! `recall_dn2d`), every other box's over Fades' own USB job (`Via::Usb`).
 
 use std::path::PathBuf;
 
@@ -102,6 +104,16 @@ pub enum Told {
     Loaded(String),
 }
 
+/// Which way a job reaches the box.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Via {
+    /// Fades' own job on the box's parameter channel.
+    Usb,
+    /// The recall of Fades' dn2d, in this folder, which holds the box.
+    Dn2d(PathBuf),
+}
+
 #[cfg(target_os = "macos")]
 pub use run::Job;
 
@@ -116,7 +128,8 @@ mod run {
     use fades_dn2::recall::{Layout, Project};
     use fades_dn2::usb::BoxId;
 
-    use super::{Ask, Told, Work, copying_text, loaded_note, loading_text};
+    use super::{Ask, Told, Via, Work, copying_text, loaded_note, loading_text};
+    use crate::dn2::recall_dn2d;
     use crate::i18n::tr;
     use crate::snapshots::Store;
     use crate::snapshots::fsnap::Meta;
@@ -213,17 +226,27 @@ mod run {
     }
 
     impl Job {
-        /// Starts `ask` on the box `id`.
-        pub fn start(id: BoxId, ask: Ask) -> Self {
+        /// Starts `ask` on the box `id`, reached `via`.
+        pub fn start(id: BoxId, ask: Ask, via: Via) -> Self {
             let stop = Arc::new(AtomicBool::new(false));
             let (to, told) = channel();
             let stopping = Arc::clone(&stop);
             let spawned = std::thread::Builder::new()
                 .name("ob-snapshot".into())
                 .spawn(move || {
-                    let r = match ask {
-                        Ask::Save { meta, store } => save(&id, *meta, &store, &stopping, &to),
-                        Ask::Load { path, plan } => load(&id, &path, plan, &stopping, &to),
+                    let r = match (ask, via) {
+                        (Ask::Save { meta, store }, Via::Usb) => {
+                            save(&id, *meta, &store, &stopping, &to)
+                        }
+                        (Ask::Load { path, plan }, Via::Usb) => {
+                            load(&id, &path, plan, &stopping, &to)
+                        }
+                        (Ask::Save { meta, store }, Via::Dn2d(dir)) => {
+                            recall_dn2d::save(&dir, *meta, &store, &stopping, &to)
+                        }
+                        (Ask::Load { path, plan }, Via::Dn2d(dir)) => {
+                            recall_dn2d::load(&dir, &id, &path, plan, &stopping, &to)
+                        }
                     };
                     if let Err(e) = r {
                         log::warn!("snapshot on {}: {e}", id.name);
