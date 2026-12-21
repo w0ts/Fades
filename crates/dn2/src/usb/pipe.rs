@@ -11,8 +11,7 @@
 //! version (GPL-3.0-or-later), and so is this file. Credit also in
 //! `NOTICE`.
 //!
-//! Minus the parts macOS must not see (no kernel-driver detach there; on
-//! Linux one is detached only if bound, which none is expected to be; no
+//! Minus the parts macOS must not see (no kernel-driver detach, no
 //! `set_configuration`: configuration 1 is active and the MIDI server holds
 //! the device): claim 1, alt 3; claim 2, alt 3; clear halt 0x83, 0x03;
 //! vendor IN requests 1 (name, 32 B) and 2, then 100 ms (the next packet
@@ -33,7 +32,7 @@ use super::blocks::{
 };
 use super::devices::Device;
 use super::find_box;
-use super::owners::CLAIM_HINT;
+use super::owners::DEXT_HINT;
 use super::rt::{self, RT_NOT_TRIED, RT_OK, RtPolicy};
 use super::transfer;
 use crate::sys::raise_thread_priority;
@@ -413,8 +412,10 @@ fn vendor_in(dev: &nusb::Interface, request: u8) -> Result<Vec<u8>, String> {
 }
 
 fn claim(dev: &nusb::Device, n: u8) -> Result<nusb::Interface, String> {
-    let i = super::claim(dev, n)
-        .map_err(|e| format!("cannot claim USB interface {n}: {e} ({CLAIM_HINT})"))?;
+    let i = dev
+        .claim_interface(n)
+        .wait()
+        .map_err(|e| format!("cannot claim USB interface {n}: {e} ({DEXT_HINT})"))?;
     i.set_alt_setting(AUDIO_ALT)
         .wait()
         .map_err(|e| format!("interface {n} alt {AUDIO_ALT}: {e}"))?;
@@ -534,7 +535,7 @@ impl AudioPipe {
         }
         let opts = opts.checked()?;
         let info = find_box(model.pid, serial)?;
-        let dev = super::open_box(&info)?;
+        let dev = info.open().wait().map_err(|e| format!("open: {e}"))?;
         let (intf_in, intf_out, ep_in, ep_out) = open_endpoints(&dev, opts.run_out)?;
         let mut name = info.product_string().unwrap_or(model.name).to_string();
         if opts.vendor_requests {

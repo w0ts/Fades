@@ -8,7 +8,7 @@
 //! - `wire`: its bodies on the parameter channel;
 //! - `job`: a copy and a load as jobs without I/O; `same`: whether a load
 //!   read back holds what was sent;
-//! - `usb`: the jobs on a real box (macOS and Linux).
+//! - `usb`: the jobs on a real box (macOS only for now).
 //!
 //! Only reads (a copy) and the load itself go out: never a save, never a
 //! numbered project, never a slot.
@@ -18,7 +18,7 @@ pub mod project;
 pub mod same;
 pub mod wire;
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub mod usb;
 
 pub use project::{Layout, Project, Trailers};

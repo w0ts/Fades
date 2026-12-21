@@ -2056,7 +2056,6 @@ dependencies = [
 name = "fades-dn2"
 version = "0.5.0"
 dependencies = [
- "audio_thread_priority",
  "libc",
  "log",
  "lz4_flex",

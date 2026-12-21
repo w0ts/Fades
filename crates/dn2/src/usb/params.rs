@@ -19,8 +19,8 @@ use std::task::{Context, Poll};
 use std::thread::{JoinHandle, Thread};
 use std::time::Duration;
 
-use nusb::Endpoint;
 use nusb::transfer::{Bulk, In, Interrupt, Out, TransferError};
+use nusb::{Endpoint, MaybeFuture};
 
 use super::split::Splitter;
 use super::wait::thread_waker;
@@ -113,8 +113,8 @@ impl ParamChannel {
     pub fn open(id: &BoxId) -> Result<Self, String> {
         let serial = (!id.serial.is_empty()).then_some(id.serial.as_str());
         let info = find_box(id.usb_pid, serial)?;
-        let device = super::open_box(&info)?;
-        let intf = super::claim(&device, INTERFACE).map_err(|e| {
+        let device = info.open().wait().map_err(|e| format!("open: {e}"))?;
+        let intf = device.claim_interface(INTERFACE).wait().map_err(|e| {
             format!("cannot claim USB interface {INTERFACE} (another program may hold it): {e}")
         })?;
         let reads = intf

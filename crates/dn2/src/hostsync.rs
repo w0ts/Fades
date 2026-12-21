@@ -12,7 +12,7 @@
 
 use crate::follow::SyncSink;
 pub use crate::follow::{Report, Segment};
-use crate::mem::SharedMemory;
+use crate::sys::SharedMemory;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 
 pub(crate) const MAGIC: u64 = u64::from_le_bytes(*b"DN2DSYN1");
@@ -26,7 +26,7 @@ pub(crate) const OFF_REACH: usize = 192;
 const OFF_ENTRIES: usize = 256;
 pub(crate) const LEN: usize = OFF_ENTRIES + SEGMENTS * WORDS * 8;
 
-/// The deck's handle on the sync region.
+/// The deck's writable mapping of the sync region.
 #[derive(Debug)]
 pub struct SyncShm {
     mem: SharedMemory,
@@ -45,7 +45,7 @@ pub(crate) fn region(shm_name: &str) -> String {
 impl SyncShm {
     pub fn open(shm_name: &str) -> Result<Self, String> {
         let s = Self {
-            mem: SharedMemory::open(&region(shm_name), LEN)?,
+            mem: SharedMemory::open_writable(&region(shm_name), LEN)?,
         };
         if s.mem.word64(0).load(Acquire) != MAGIC {
             return Err("the sync memory is not this version's".into());
@@ -130,22 +130,6 @@ pub(crate) fn decode_report(w: u64, late: u64) -> Report {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_sync_region_has_64_bit_words_only() {
-        // `mem`'s rule: every word here is 64-bit and aligned.
-        for o in [
-            OFF_WRITTEN,
-            OFF_REPORT,
-            OFF_REPORT + 8,
-            OFF_REACH,
-            entry(0),
-            entry(127),
-        ] {
-            assert!(o.is_multiple_of(8) && o + 8 <= LEN, "{o}");
-        }
-        assert_eq!(entry(127) + 7 * 8, LEN - 8, "the last segment's last word");
-    }
 
     #[test]
     fn a_segment_is_written_word_for_word_in_the_stream_s_order() {

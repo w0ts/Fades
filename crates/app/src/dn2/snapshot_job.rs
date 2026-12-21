@@ -92,10 +92,10 @@ pub fn loaded_note(differs: Option<&str>) -> Work {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub use run::{Job, Told};
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 mod run {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};

@@ -54,7 +54,7 @@ impl std::fmt::Display for OpenError {
             Self::Unsupported(what) => write!(f, "{what}"),
             Self::NotOnUsb => f.write_str("the box is not on USB in its Overbridge mode"),
             Self::DriverHolds(who) => {
-                write!(f, "{who} holds the box's audio: {}", owners::CLAIM_HINT)
+                write!(f, "{who} holds the box's audio: {}", owners::DEXT_HINT)
             }
             Self::Failed(e) => write!(f, "{e}"),
         }
@@ -71,7 +71,7 @@ pub struct Served {
 
 /// One box's audio stream. Dropping it stops the stream, gives the box's
 /// interfaces back and removes the shared regions' names (a deck that
-/// still reads keeps its memory).
+/// still reads keeps its mapping).
 #[derive(Debug)]
 pub struct BoxStream {
     pipe: AudioPipe,
@@ -95,8 +95,8 @@ fn tag(id: &BoxId, open: u32) -> u32 {
         & 0x00ff_ffff
 }
 
-/// The ring's name for this open of the box: at most 19 characters (names
-/// allow 31), its sync region's 21.
+/// The ring's name for this open of the box: at most 19 characters (macOS
+/// allows 31), its sync region's 21.
 fn region_name(pid: u32, id: &BoxId, open: u32) -> String {
     format!("/fades.{pid}.{:06x}", tag(id, open))
 }

@@ -1,13 +1,185 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR GPL-3.0-or-later
-//! The macOS system calls the crate needs that have no safe wrapper: the
-//! computer's steady clock and the scheduling of the USB audio thread. The only file of the crate that
+//! The system calls the crate needs that have no safe wrapper: named shared
+//! memory (made, mapped, unnamed), the computer's steady clock, and the
+//! scheduling of the USB audio thread. The only file of the crate that
 //! calls unsafe code; everything that decides anything lives in the safe
 //! files next to it.
 
 #![allow(
     unsafe_code,
-    reason = "mach_absolute_time, mach_timebase_info, thread_policy_set and pthread_set_qos_class_self_np have no safe wrapper in the libc crate; this is their only caller"
+    reason = "shm_open, ftruncate, mmap, munmap, shm_unlink, mach_absolute_time, mach_timebase_info, thread_policy_set and pthread_set_qos_class_self_np have no safe wrapper in the libc crate; this is their only caller"
 )]
+
+use std::ffi::CString;
+
+/// A mapping of a named shared memory region. Unmapped when dropped; the
+/// name is removed too when this mapping made the region (`create`).
+#[derive(Debug)]
+pub struct SharedMemory {
+    /// Page-aligned, so aligned for every word.
+    base: *mut u64,
+    len: usize,
+    /// The region's name, when this mapping made it and removes it.
+    owned: Option<CString>,
+}
+
+// SAFETY: the pointer never changes after mapping and every access to the
+// memory behind it goes through atomics (`word32`, `word64`).
+unsafe impl Send for SharedMemory {}
+// SAFETY: as above.
+unsafe impl Sync for SharedMemory {}
+
+fn c_name(name: &str) -> Result<CString, String> {
+    // macOS: at most 31 characters (PSHMNAMLEN), starting with '/'.
+    if !name.starts_with('/') || name.len() > 31 || name[1..].contains('/') {
+        return Err(format!("bad shared-memory name {name:?}"));
+    }
+    CString::new(name).map_err(|_| format!("bad shared-memory name {name:?}"))
+}
+
+fn os_err(what: &str, name: &str) -> String {
+    format!("{what} {name}: {}", std::io::Error::last_os_error())
+}
+
+impl SharedMemory {
+    /// New zeroed memory of `len` bytes, readable and writable, for this
+    /// process to write and others to read. What an earlier process left
+    /// under the same name is removed first. The name goes with this value.
+    pub fn create(name: &str, len: usize) -> Result<Self, String> {
+        let c = c_name(name)?;
+        let size =
+            libc::off_t::try_from(len).map_err(|_| format!("shared memory {name}: {len} B"))?;
+        // SAFETY: `c` is a NUL-terminated string; removing a name that does
+        // not exist only fails.
+        unsafe { libc::shm_unlink(c.as_ptr()) };
+        // SAFETY: as above; the descriptor is closed on every path below.
+        let fd = unsafe {
+            libc::shm_open(
+                c.as_ptr(),
+                libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
+                0o600 as libc::c_uint,
+            )
+        };
+        if fd < 0 {
+            return Err(os_err("cannot create shared memory", name));
+        }
+        // SAFETY: `fd` is open and ours.
+        if unsafe { libc::ftruncate(fd, size) } != 0 {
+            let e = os_err("cannot size shared memory", name);
+            // SAFETY: `fd` is open and not used after this; `c` is valid.
+            unsafe {
+                libc::close(fd);
+                libc::shm_unlink(c.as_ptr());
+            }
+            return Err(e);
+        }
+        let mapped = Self::map(fd, len, libc::PROT_READ | libc::PROT_WRITE, name);
+        if mapped.is_err() {
+            // SAFETY: `c` is a NUL-terminated string.
+            unsafe { libc::shm_unlink(c.as_ptr()) };
+        }
+        let mut mem = mapped?;
+        mem.owned = Some(c);
+        Ok(mem)
+    }
+
+    /// Existing memory, for reading only.
+    pub fn open(name: &str, len: usize) -> Result<Self, String> {
+        Self::open_as(name, len, libc::O_RDONLY, libc::PROT_READ)
+    }
+
+    /// Existing memory, to write into as well.
+    pub fn open_writable(name: &str, len: usize) -> Result<Self, String> {
+        Self::open_as(name, len, libc::O_RDWR, libc::PROT_READ | libc::PROT_WRITE)
+    }
+
+    fn open_as(
+        name: &str,
+        len: usize,
+        flags: libc::c_int,
+        access: libc::c_int,
+    ) -> Result<Self, String> {
+        let c = c_name(name)?;
+        // SAFETY: `c` is a NUL-terminated string; the descriptor is closed
+        // on every path below and the mapping is owned by the result.
+        let fd = unsafe { libc::shm_open(c.as_ptr(), flags, 0 as libc::c_uint) };
+        if fd < 0 {
+            return Err(os_err("cannot open shared memory", name));
+        }
+        // SAFETY: a zeroed `stat` is a valid value for fstat to fill.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `fd` is open and `st` is valid for writes.
+        let stat_ok = unsafe { libc::fstat(fd, &raw mut st) } == 0;
+        if !stat_ok || usize::try_from(st.st_size).unwrap_or(0) < len {
+            // SAFETY: `fd` is open and not used after this.
+            unsafe { libc::close(fd) };
+            return Err(format!(
+                "shared memory {name} is {} B, expected {len}",
+                st.st_size
+            ));
+        }
+        Self::map(fd, len, access, name)
+    }
+
+    /// Maps `len` bytes of the open object `fd` and closes `fd`.
+    fn map(fd: libc::c_int, len: usize, access: libc::c_int, name: &str) -> Result<Self, String> {
+        // SAFETY: a fresh shared mapping of `len` bytes of an object at
+        // least that long; the kernel picks the address.
+        let p = unsafe { libc::mmap(std::ptr::null_mut(), len, access, libc::MAP_SHARED, fd, 0) };
+        // SAFETY: `fd` is open; the mapping keeps the object alive.
+        unsafe { libc::close(fd) };
+        if p == libc::MAP_FAILED {
+            return Err(os_err("cannot map shared memory", name));
+        }
+        Ok(Self {
+            base: p.cast(),
+            len,
+            owned: None,
+        })
+    }
+
+    /// The 32-bit word at byte `off`. Panics outside the mapping or when
+    /// not aligned.
+    pub fn word32(&self, off: usize) -> &std::sync::atomic::AtomicU32 {
+        assert!(off.is_multiple_of(4) && off + 4 <= self.len, "word {off}");
+        // SAFETY: in bounds and aligned (the mapping is page-aligned); it
+        // lives as long as `self`, and is only reached through atomics.
+        unsafe {
+            &*self
+                .base
+                .cast::<u32>()
+                .add(off / 4)
+                .cast::<std::sync::atomic::AtomicU32>()
+        }
+    }
+
+    /// The 64-bit word at byte `off`. Panics outside the mapping or when
+    /// not aligned.
+    pub fn word64(&self, off: usize) -> &std::sync::atomic::AtomicU64 {
+        assert!(off.is_multiple_of(8) && off + 8 <= self.len, "word {off}");
+        // SAFETY: as `word32`.
+        unsafe {
+            &*self
+                .base
+                .add(off / 8)
+                .cast::<std::sync::atomic::AtomicU64>()
+        }
+    }
+}
+
+impl Drop for SharedMemory {
+    fn drop(&mut self) {
+        // SAFETY: the mapping was made with `len` bytes and nothing uses it
+        // after this (every reference borrows `self`); the name is a valid C
+        // string.
+        unsafe {
+            libc::munmap(self.base.cast(), self.len);
+            if let Some(name) = &self.owned {
+                libc::shm_unlink(name.as_ptr());
+            }
+        }
+    }
+}
 
 #[repr(C)]
 struct MachTimebase {
@@ -76,6 +248,36 @@ pub fn set_time_constraint(period: u32, computation: u32, constraint: u32) -> i6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn made_memory_is_seen_by_a_second_mapping_and_gone_with_its_maker() {
+        let name = format!("/fades.t{}", std::process::id());
+        assert!(
+            SharedMemory::open(&name, 4096).is_err(),
+            "nothing there yet"
+        );
+        let a = SharedMemory::create(&name, 4096).unwrap();
+        let b = SharedMemory::open(&name, 4096).unwrap();
+        assert_eq!(
+            b.word32(4092).load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "zeroed"
+        );
+        a.word32(4092)
+            .store(7, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(b.word32(4092).load(std::sync::atomic::Ordering::Relaxed), 7);
+        drop(a);
+        assert!(
+            SharedMemory::open(&name, 4096).is_err(),
+            "the name went with its maker"
+        );
+        assert_eq!(
+            b.word32(4092).load(std::sync::atomic::Ordering::Relaxed),
+            7,
+            "a reader keeps its mapping"
+        );
+        assert!(SharedMemory::create("no-slash", 4096).is_err());
+    }
 
     #[test]
     fn the_clock_counts_nanoseconds() {

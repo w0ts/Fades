@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR GPL-3.0-or-later
-//! Real-time scheduling for the USB audio thread: the Mach time-constraint
-//! policy on macOS, `SCHED_FIFO` on Linux (granted only to users allowed
-//! real-time priorities; else the threads keep theirs).
+//! Real-time scheduling for the USB audio thread (the Mach time-constraint
+//! policy).
 //!
 //! Why: the box is the clock master. An IN transfer is filled by the host
 //! controller on its own; but once every queued transfer is full and none
@@ -42,9 +41,6 @@ pub const RT_NOT_TRIED: i64 = -1;
 pub const RT_OK: i64 = 0;
 /// The kernel's code for arguments it refuses.
 const KERN_INVALID_ARGUMENT: i64 = 4;
-/// Linux refused `SCHED_FIFO` (no real-time rights for this user).
-#[cfg(target_os = "linux")]
-const RT_REFUSED: i64 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RtPolicy {
@@ -107,32 +103,15 @@ pub fn describe(code: i64) -> String {
     }
 }
 
-/// Frames of the box's 48 kHz stream in one period of `p`.
-#[cfg(any(target_os = "linux", test))]
-pub fn period_frames(p: &RtPolicy) -> u32 {
-    u32::try_from(p.period_ns * 48 / 1_000_000).unwrap_or(u32::MAX)
-}
-
 /// Put the calling thread under `p`. Returns `RT_OK` or the kernel's error
 /// code (> 0).
 pub fn set_current_thread(p: &RtPolicy) -> i64 {
     if p.check().is_err() {
         return KERN_INVALID_ARGUMENT;
     }
-    #[cfg(target_os = "macos")]
-    {
-        let (numer, denom) = sys::timebase();
-        let [period, computation, constraint] = p.ticks(Timebase { numer, denom });
-        sys::set_time_constraint(period, computation, constraint)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if sys::promote(period_frames(p)) {
-            RT_OK
-        } else {
-            RT_REFUSED
-        }
-    }
+    let (numer, denom) = sys::timebase();
+    let [period, computation, constraint] = p.ticks(Timebase { numer, denom });
+    sys::set_time_constraint(period, computation, constraint)
 }
 
 /// A waker that unparks `owner` and, the first time it runs on another
@@ -262,14 +241,6 @@ mod tests {
     }
 
     #[test]
-    fn a_period_in_frames_of_the_stream() {
-        assert_eq!(
-            period_frames(&RtPolicy::for_period(Duration::from_micros(3500))),
-            168
-        );
-    }
-
-    #[test]
     fn describe_codes() {
         assert_eq!(describe(RT_OK), "real-time");
         assert_eq!(describe(RT_NOT_TRIED), "not set");
@@ -288,11 +259,6 @@ mod tests {
         let w2 = w.clone();
         std::thread::spawn(move || w2.wake()).join().unwrap();
         let r = result.load(Relaxed);
-        if cfg!(target_os = "macos") {
-            assert_eq!(r, RT_OK, "time-constraint policy refused: {}", describe(r));
-        } else {
-            // Linux grants SCHED_FIFO only to users allowed real-time.
-            assert_ne!(r, RT_NOT_TRIED, "tried on the foreign thread");
-        }
+        assert_eq!(r, RT_OK, "time-constraint policy refused: {}", describe(r));
     }
 }

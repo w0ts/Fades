@@ -4,29 +4,13 @@
 //! on, they show it as their exclusive owner (its class name holds
 //! "elektron"); switched off and the box plugged in again, they show none.
 //! The MIDI interface belongs to the MIDI server either way.
-//!
-//! Linux tells nobody's name: there the box's interfaces are listed when
-//! the box is, and the claim itself reports another holder.
 
-#[cfg(target_os = "macos")]
 use std::process::Command;
 
 use super::ELEKTRON_VID;
 
-/// Why a claim of the box's interfaces may fail: on macOS the maker's
-/// driver extension holds them.
-#[cfg(target_os = "macos")]
-pub const CLAIM_HINT: &str = "turn the \"Overbridge Engine\" driver extension off (System Settings > General > Login Items & Extensions > Driver Extensions), then plug the box in again";
-/// Why a claim of the box's interfaces may fail on Linux.
-#[cfg(not(target_os = "macos"))]
-pub const CLAIM_HINT: &str = "another program holds the box's Overbridge interfaces";
-
-/// Added to a refused open: on Linux, this user may not reach the box.
-#[cfg(target_os = "linux")]
-pub const OPEN_HINT: &str = " (this user may need access to USB devices of vendor 1935: install Fades' udev rules, see the Controllers page, Linux, then plug the box in again)";
-/// Added to a refused open: nothing on macOS.
-#[cfg(not(target_os = "linux"))]
-pub const OPEN_HINT: &str = "";
+/// What to do when the maker's driver holds the interfaces.
+pub const DEXT_HINT: &str = "turn the \"Overbridge Engine\" driver extension off (System Settings > General > Login Items & Extensions > Driver Extensions), then plug the box in again";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterfaceOwner {
@@ -47,7 +31,6 @@ pub enum Blocked {
     Driver(u8, String),
 }
 
-#[cfg(any(target_os = "macos", test))]
 #[derive(Default)]
 struct Record {
     vid: Option<u32>,
@@ -56,14 +39,12 @@ struct Record {
     owner: Option<String>,
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn value(line: &str, key: &str) -> Option<String> {
     let t = line.trim_start_matches([' ', '|']).trim();
     let rest = t.strip_prefix(&format!("\"{key}\" = "))?;
     Some(rest.trim().trim_matches('"').to_string())
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn flush(r: Option<Record>, pid: u16, out: &mut Vec<InterfaceOwner>) {
     if let Some(r) = r
         && r.vid == Some(u32::from(ELEKTRON_VID))
@@ -77,7 +58,6 @@ fn flush(r: Option<Record>, pid: u16, out: &mut Vec<InterfaceOwner>) {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
 /// Parse `ioreg -r -c IOUSBHostInterface -l -w0` for the interfaces of
 /// the boxes with USB product id `pid`: one record per top-level `+-o
 /// IOUSBHostInterface` line; the properties of child nodes (a driver
@@ -118,7 +98,6 @@ pub fn parse_ioreg(text: &str, pid: u16) -> Vec<InterfaceOwner> {
 
 /// The interfaces of the boxes with product id `pid` and their owners,
 /// from the registry (read only). Empty when no such box is on USB.
-#[cfg(target_os = "macos")]
 pub fn interface_owners(pid: u16) -> Result<Vec<InterfaceOwner>, String> {
     let o = Command::new("/usr/sbin/ioreg")
         .args(["-r", "-c", "IOUSBHostInterface", "-l", "-w0"])
@@ -128,35 +107,6 @@ pub fn interface_owners(pid: u16) -> Result<Vec<InterfaceOwner>, String> {
         return Err(format!("ioreg failed: {}", o.status));
     }
     Ok(parse_ioreg(&String::from_utf8_lossy(&o.stdout), pid))
-}
-
-/// The box's interfaces 1 to 3 with no owner known, when a box with
-/// product id `pid` is on USB (listing only); empty when none is. Linux
-/// does not tell who holds an interface: the claim reports it.
-#[cfg(not(target_os = "macos"))]
-pub fn interface_owners(pid: u16) -> Result<Vec<InterfaceOwner>, String> {
-    use nusb::MaybeFuture;
-    let there = nusb::list_devices()
-        .wait()
-        .map_err(|e| format!("cannot list USB devices: {e}"))?
-        .any(|d| d.vendor_id() == ELEKTRON_VID && d.product_id() == pid);
-    Ok(listed(there))
-}
-
-/// The interfaces a listed box is taken to have, when the system does not
-/// tell their owners.
-#[cfg(any(not(target_os = "macos"), test))]
-fn listed(there: bool) -> Vec<InterfaceOwner> {
-    if there {
-        (1..=3)
-            .map(|number| InterfaceOwner {
-                number,
-                owner: None,
-            })
-            .collect()
-    } else {
-        Vec::new()
-    }
 }
 
 /// Whether the audio interfaces 1 and 2 can be taken: there, and not held
@@ -273,12 +223,6 @@ mod tests {
             owner: Some("pid 99539, monitor".into()),
         };
         assert_eq!(audio_blocked(&[mine(1), mine(2)]), None);
-    }
-
-    #[test]
-    fn a_listed_box_without_owners_is_left_to_the_claim() {
-        assert_eq!(audio_blocked(&listed(true)), None);
-        assert_eq!(audio_blocked(&listed(false)), Some(Blocked::Absent));
     }
 
     #[test]

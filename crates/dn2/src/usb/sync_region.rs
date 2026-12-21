@@ -10,7 +10,7 @@ use crate::follow::{Report, Segment};
 use crate::hostsync::{
     LEN, MAGIC, OFF_REACH, OFF_REPORT, OFF_WRITTEN, SEGMENTS, decode, encode_report, entry, region,
 };
-use crate::mem::SharedMemory;
+use crate::sys::SharedMemory;
 
 #[derive(Debug)]
 pub struct SyncRegion {

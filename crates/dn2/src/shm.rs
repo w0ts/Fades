@@ -10,8 +10,8 @@
 //! a box with fewer channels leaves the rest silent; its main is the first
 //! pair, as on every box.
 
-use crate::mem::SharedMemory;
 pub use crate::ring::{CAPACITY, CHANNELS, FrameSource, MARGIN};
+use crate::sys::SharedMemory;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::{Acquire, Relaxed};
 
@@ -50,7 +50,7 @@ pub const fn shm_len(channels: usize) -> usize {
 const _: () = assert!(STAMP_BASE + STAMPS * 16 <= DATA_BASE);
 const _: () = assert!(CAPACITY.is_power_of_two());
 
-/// A reader's handle on a box's region.
+/// A read-only mapping of a box's region.
 #[derive(Debug)]
 pub struct Shm {
     mem: SharedMemory,
@@ -226,38 +226,6 @@ mod tests {
         assert!(layout(1, 42, 16_384, 256).is_err(), "the earlier version");
         assert!(layout(2, 42, 8192, 256).is_err());
         assert!(layout(2, 42, 16_384, 128).is_err());
-    }
-
-    #[test]
-    fn no_byte_is_part_of_a_32_bit_and_a_64_bit_word() {
-        // `mem`'s rule: its two word sizes must never meet.
-        let w32 = [
-            OFF_VERSION,
-            OFF_CHANNELS,
-            OFF_CAPACITY,
-            OFF_RATE,
-            OFF_STAMPS,
-            OFF_TB_NUMER,
-            OFF_TB_DENOM,
-            OFF_PID,
-            OFF_USB_PID,
-            OFF_STREAMING,
-            OFF_STARTS,
-        ]
-        .map(|o| o..o + 4);
-        let stamps = STAMP_BASE..STAMP_BASE + STAMPS * 16;
-        let w64 = [OFF_MAGIC, OFF_WRITE, OFF_STAMPS_WRITTEN]
-            .map(|o| o..o + 8)
-            .into_iter()
-            .chain(std::iter::once(stamps));
-        let data = DATA_BASE..usize::MAX;
-        for b in w64 {
-            assert!(b.end <= DATA_BASE, "{b:?} reaches the samples");
-            for a in &w32 {
-                assert!(a.end <= b.start || b.end <= a.start, "{a:?} and {b:?}");
-                assert!(!data.contains(&a.start) && a.start < DATA_BASE);
-            }
-        }
     }
 
     #[test]

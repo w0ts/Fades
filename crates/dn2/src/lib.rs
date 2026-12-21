@@ -9,9 +9,8 @@
 //! - `wishes`: a Digitone II running Wishes, over its MIDI port;
 //! - `recall`: snapshots of a box's whole project.
 //!
-//! The pure parts build everywhere; the USB side builds on macOS and Linux.
-//! On Windows the maker's own driver holds the box, so Fades does not take
-//! it there.
+//! The pure parts build everywhere; USB and the shared memory are macOS
+//! only for now.
 
 pub mod audio;
 pub mod follow;
@@ -22,14 +21,9 @@ pub mod route;
 pub mod usb;
 pub mod wishes;
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub mod hostsync;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-mod mem;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub mod shm;
-#[cfg(target_os = "linux")]
-#[path = "sys_linux.rs"]
-mod sys;
 #[cfg(target_os = "macos")]
 mod sys;

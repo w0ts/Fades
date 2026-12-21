@@ -81,9 +81,6 @@ pnputil /restart-device "$id"</code></pre>
     <pre><code>sudo cp 99-fades.rules /etc/udev/rules.d/
 sudo udevadm control --reload &amp;&amp; sudo udevadm trigger</code></pre>
     <p><b>S4 MK1</b>: Fades takes its control interface from the kernel driver while it runs. Untested.</p>
-    <p><b>Overbridge boxes</b> (a deck that plays the box's own audio, and its snapshots): the same rules give Fades the box's USB interfaces, with this line for the box's vendor:</p>
-    <pre><code>SUBSYSTEM=="usb", ATTRS{idVendor}=="1935", TAG+="uaccess"</code></pre>
-    <p>Put the box in its Overbridge mode and plug it in again after installing the rules. If Fades says another program holds the box's Overbridge interfaces, close the program that uses the box. Untested on a box so far.</p>
   </section>
 
 </main>

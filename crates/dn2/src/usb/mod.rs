@@ -12,38 +12,37 @@
 //! - `params`: the box's parameter channel (interface 3), for snapshots;
 //!   `split` cuts what it reads into messages.
 //!
-//! The USB side builds on macOS and Linux (not on Windows, where the
-//! maker's driver holds the box).
+//! The USB side is macOS only for now.
 
 pub mod blocks;
 pub mod devices;
 pub mod split;
 pub mod transfer;
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(test, target_os = "macos"))]
 mod fake_sync;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub mod follow;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub mod owners;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub mod params;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub mod pipe;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub mod region;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub mod rt;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub mod stream;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub mod sync_region;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 mod wait;
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 mod box_stream;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub use box_stream::{BoxStream, OpenError, Served, boxes_on_usb};
 
 /// The USB vendor id of every Overbridge box.
@@ -106,7 +105,7 @@ pub fn supported_boxes<'a>(devs: impl Iterator<Item = (u16, u16, Option<&'a str>
         .collect()
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 /// The box with this product id (and serial, unless empty) on USB.
 pub(crate) fn find_box(pid: u16, serial: Option<&str>) -> Result<nusb::DeviceInfo, String> {
     use nusb::MaybeFuture;
@@ -119,25 +118,6 @@ pub(crate) fn find_box(pid: u16, serial: Option<&str>) -> Result<nusb::DeviceInf
         .ok_or_else(|| {
             format!("no {name} ({ELEKTRON_VID:04x}:{pid:04x}) in its Overbridge mode on USB")
         })
-}
-
-/// Opens the box's device. On Linux a refusal also says how this user gets
-/// access.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) fn open_box(info: &nusb::DeviceInfo) -> Result<nusb::Device, String> {
-    use nusb::MaybeFuture;
-    info.open()
-        .wait()
-        .map_err(|e| format!("open: {e}{}", owners::OPEN_HINT))
-}
-
-/// Claims interface `n` of the box. On Linux a kernel driver bound to it
-/// is detached first (none is expected on the box's vendor interfaces);
-/// on macOS this is the plain claim.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) fn claim(dev: &nusb::Device, n: u8) -> Result<nusb::Interface, nusb::Error> {
-    use nusb::MaybeFuture;
-    dev.detach_and_claim_interface(n).wait()
 }
 
 #[cfg(test)]
