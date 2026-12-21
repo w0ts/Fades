@@ -120,6 +120,7 @@ mod set_playback_views;
 mod set_recording;
 mod setup;
 mod shared_lists;
+mod small_deck_strips;
 mod start_synced;
 mod status_row;
 mod stem_glow;
