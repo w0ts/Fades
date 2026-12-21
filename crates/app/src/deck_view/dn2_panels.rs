@@ -175,24 +175,24 @@ fn routes_body(ui: &mut Ui, s: &mut BoxSettings, wishes: bool) {
     );
     ui.add_space(Space::S);
     let routes = s.routes(wishes);
+    // columns exactly a dot wide: each name sits centred over its dots
     egui::Grid::new("overbridge routes")
         .spacing(vec2(Space::XS, Space::XS))
+        .min_col_width(toolkit::dot::CELL)
         .show(ui, |ui| {
             ui.label("");
             for p in 0..PAIRS {
-                ui.vertical_centered(|ui| {
-                    ui.label(
-                        toolkit::ink::rich(short_pair_name(p), toolkit::ink::Ink::Dim)
-                            .size(Type::MICRO),
-                    );
-                });
+                toolkit::dot::column_label(ui, short_pair_name(p));
             }
             ui.end_row();
             for to in Route::ALL {
-                ui.label(
-                    toolkit::ink::rich(tr(route_label(to)), toolkit::ink::Ink::Dim)
-                        .size(Type::SMALL),
-                );
+                ui.horizontal(|ui| {
+                    ui.label(
+                        toolkit::ink::rich(tr(route_label(to)), toolkit::ink::Ink::Dim)
+                            .size(Type::SMALL),
+                    );
+                    ui.add_space(Space::S);
+                });
                 for p in 0..PAIRS {
                     let locked = p == route::IN && wishes;
                     if locked && to != Route::Headphones {

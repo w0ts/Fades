@@ -160,3 +160,41 @@ fn the_library_shows_its_overbridge_section_while_a_box_is_plugged_in() {
     h.frame();
     assert!(h.app.browser.overbridge_shown(), "a box plugged in");
 }
+
+#[test]
+fn a_loaded_snapshot_names_the_deck_until_the_deck_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = playing("snap-title", true, dir.path());
+    let title = |h: &Harness| {
+        h.app.decks[0]
+            .dn2
+            .look
+            .as_ref()
+            .map(crate::dn2::Look::title)
+    };
+    assert_eq!(title(&h).as_deref(), Some("Digitone II"));
+    h.app
+        .dn2
+        .take_told(0, crate::dn2::snapshot_job::Told::Loaded("Set A".into()));
+    h.app.dn2.take_told(
+        0,
+        crate::dn2::snapshot_job::Told::Work(crate::dn2::snapshot_job::Work::Idle),
+    );
+    h.frame();
+    assert_eq!(title(&h).as_deref(), Some("Set A"), "the snapshot's name");
+    assert_eq!(
+        h.app.decks[0].dn2.look.as_ref().unwrap().snapshot,
+        crate::dn2::snapshot_job::Work::Idle,
+        "no note after a clean load"
+    );
+    let state = h.app.engine_state();
+    h.app.set_deck_type(0, DeckType::Track, &state);
+    h.frame();
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
+    h.frame();
+    assert_eq!(
+        title(&h).as_deref(),
+        Some("Digitone II"),
+        "a new Overbridge deck starts without it"
+    );
+}

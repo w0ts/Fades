@@ -79,21 +79,31 @@ pub fn loading_text(stage: Stage) -> String {
 }
 
 /// How a load ended, for the deck. `differs`: what reads back otherwise
-/// than sent.
+/// than sent. A load that went well says nothing (the deck's title shows
+/// the snapshot); only differences are told.
 pub fn loaded_note(differs: Option<&str>) -> Work {
-    let unsaved =
-        tr("The project is not saved on the box: save it there into a slot of your choice.");
     match differs {
-        None => Work::Note(format!("{} {unsaved}", tr("Snapshot loaded."))),
+        None => Work::Idle,
         Some(d) => Work::Note(format!(
-            "{} ({d}). {unsaved}",
-            tr("Snapshot loaded, but the box reads it back with differences")
+            "{} ({d}). {}",
+            tr("Snapshot loaded, but the box reads it back with differences"),
+            tr("The project is not saved on the box: save it there into a slot of your choice.")
         )),
     }
 }
 
+/// What a snapshot job tells the deck.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Told {
+    Work(Work),
+    /// A snapshot was saved: the library lists it.
+    Saved,
+    /// The snapshot of this name is now the box's project.
+    Loaded(String),
+}
+
 #[cfg(target_os = "macos")]
-pub use run::{Job, Told};
+pub use run::Job;
 
 #[cfg(target_os = "macos")]
 mod run {
@@ -106,18 +116,10 @@ mod run {
     use fades_dn2::recall::{Layout, Project};
     use fades_dn2::usb::BoxId;
 
-    use super::{Ask, Work, copying_text, loaded_note, loading_text};
+    use super::{Ask, Told, Work, copying_text, loaded_note, loading_text};
     use crate::i18n::tr;
     use crate::snapshots::Store;
     use crate::snapshots::fsnap::Meta;
-
-    /// What the job tells the deck.
-    #[derive(Debug)]
-    pub enum Told {
-        Work(Work),
-        /// A snapshot was saved: the library lists it.
-        Saved,
-    }
 
     /// A running job; dropping it asks it to stop (a load already sent may
     /// still complete on the box).
@@ -182,14 +184,7 @@ mod run {
         let path = store.save(&meta, project.inner())?;
         log::info!("snapshot saved: {}", path.display());
         tell(to, Told::Saved);
-        tell(
-            to,
-            Told::Work(Work::Note(format!(
-                "{} {}",
-                tr("Snapshot saved:"),
-                meta.name
-            ))),
-        );
+        tell(to, Told::Work(Work::Idle));
         Ok(())
     }
 
@@ -200,12 +195,15 @@ mod run {
         stop: &AtomicBool,
         to: &Sender<Told>,
     ) -> Result<(), String> {
-        let (_, data) = Store::read(path)?;
+        let (meta, data) = Store::read(path)?;
         // checked whole before anything goes to the box
         let project = Project::from_inner(data, Layout::of(id.usb_pid))?;
         let end = usb::restore(id, project, plan.trailers, stop, &mut |p| progress(to, p))?;
         let work = match end {
-            Loaded::Done { differs } => loaded_note(differs.as_deref()),
+            Loaded::Done { differs } => {
+                tell(to, Told::Loaded(meta.name));
+                loaded_note(differs.as_deref())
+            }
             Loaded::Refused => {
                 Work::Note(tr("The box kept its own project (NO on the box).").to_string())
             }
@@ -298,10 +296,7 @@ mod tests {
         assert_eq!(copying_text(50, 200).1, Some(0.25));
         assert_eq!(copying_text(0, 0).1, None, "the total is not known yet");
         assert!(loading_text(Stage::Loading).contains("answer on the box"));
-        let Work::Note(done) = loaded_note(None) else {
-            panic!()
-        };
-        assert!(done.contains("not saved on the box"));
+        assert_eq!(loaded_note(None), Work::Idle, "a clean load says nothing");
         let Work::Note(odd) = loaded_note(Some("3 image bytes differ")) else {
             panic!()
         };

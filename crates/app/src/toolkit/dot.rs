@@ -2,8 +2,9 @@
 //! when it is the row's choice. One of several, like a radio button, at a
 //! size that lets twenty of them stand in a row.
 
-use eframe::egui::{Response, Role, Sense, Stroke, Ui, Widget, WidgetInfo, vec2};
+use eframe::egui::{FontId, Response, Role, Sense, Stroke, Ui, Widget, WidgetInfo, vec2};
 
+use super::Type;
 use super::ink::Ink;
 use crate::theme;
 
@@ -24,6 +25,19 @@ impl<'a> Dot<'a> {
     pub fn new(on: bool, name: &'a str) -> Self {
         Self { on, name }
     }
+}
+
+/// A column's name over its dots: in a cell exactly as wide as a dot's,
+/// centred on it.
+pub fn column_label(ui: &mut Ui, text: &str) -> Response {
+    let ink = Ink::Dim.color();
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), FontId::proportional(Type::MICRO), ink);
+    let (rect, response) = ui.allocate_exact_size(vec2(CELL, galley.size().y), Sense::hover());
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, ink);
+    response
 }
 
 impl Widget for Dot<'_> {

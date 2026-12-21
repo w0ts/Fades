@@ -138,6 +138,23 @@ pub struct Look {
     pub device_type: Option<String>,
     /// The deck's snapshot work.
     pub snapshot: Work,
+    /// The snapshot last loaded onto the box, while it is the box's
+    /// project.
+    pub loaded: Option<String>,
+}
+
+/// A DN2 deck's title: the snapshot loaded onto its box, else the box's
+/// name once its audio is open, else the box chosen, else the deck type.
+pub fn deck_title(loaded: Option<&str>, name: &str, chosen: Option<&BoxId>) -> String {
+    if let Some(snapshot) = loaded.filter(|s| !s.is_empty()) {
+        snapshot.to_string()
+    } else if !name.is_empty() {
+        name.to_string()
+    } else if let Some(chosen) = chosen {
+        chosen.name.clone()
+    } else {
+        tr("Overbridge").to_string()
+    }
 }
 
 impl Look {
@@ -164,15 +181,9 @@ impl Look {
         self.chosen.as_ref().is_some_and(BoxId::is_digitone_ii)
     }
 
-    /// The deck's title: the box's name, or the deck type's until known.
+    /// The deck's title (`deck_title`).
     pub fn title(&self) -> String {
-        if !self.name.is_empty() {
-            self.name.clone()
-        } else if let Some(chosen) = &self.chosen {
-            chosen.name.clone()
-        } else {
-            tr("Overbridge").to_string()
-        }
+        deck_title(self.loaded.as_deref(), &self.name, self.chosen.as_ref())
     }
 
     /// The line under the deck's title: only while the box is not
@@ -221,6 +232,8 @@ pub struct Runtime {
     facts: [Option<crate::snapshots::Facts>; DECKS],
     /// Each deck's snapshot work.
     work: [Work; DECKS],
+    /// The snapshot last loaded onto each deck's box.
+    loaded: [Option<String>; DECKS],
     #[cfg(target_os = "macos")]
     jobs: [Option<snapshot_job::Job>; DECKS],
     /// The work the tests' runtime was asked for (it starts none).
@@ -312,6 +325,7 @@ impl Runtime {
             latency: None,
             device_type: self.device_type(d),
             snapshot: self.work[d].clone(),
+            loaded: self.loaded[d].clone(),
         })
     }
 
@@ -427,6 +441,18 @@ impl Runtime {
             && !work.busy()
         {
             *work = Work::Idle;
+        }
+    }
+
+    /// What deck `d`'s snapshot job told.
+    pub fn take_told(&mut self, d: usize, told: snapshot_job::Told) {
+        if d >= DECKS {
+            return;
+        }
+        match told {
+            snapshot_job::Told::Saved => self.saved = true,
+            snapshot_job::Told::Work(work) => self.work[d] = work,
+            snapshot_job::Told::Loaded(name) => self.loaded[d] = Some(name),
         }
     }
 
@@ -577,6 +603,14 @@ impl Runtime {
                 *chosen = id;
             }
         }
+        for (chosen, loaded) in self.chosen.iter().zip(self.loaded.iter_mut()) {
+            let there = chosen
+                .as_ref()
+                .is_some_and(|c| boxes.iter().any(|b| c.matches(b)));
+            if !there {
+                *loaded = None;
+            }
+        }
         self.available = !boxes.is_empty();
         self.boxes = boxes;
     }
@@ -589,6 +623,7 @@ impl Runtime {
         self.wishes[d] = false;
         self.facts[d] = None;
         self.work[d] = Work::Idle;
+        self.loaded[d] = None;
         #[cfg(target_os = "macos")]
         {
             self.jobs[d] = None;
@@ -625,10 +660,7 @@ impl Runtime {
             };
             let (told, gone) = job.told();
             for told in told {
-                match told {
-                    snapshot_job::Told::Saved => self.saved = true,
-                    snapshot_job::Told::Work(work) => self.work[d] = work,
-                }
+                self.take_told(d, told);
             }
             if gone && self.work[d].busy() {
                 self.work[d] = Work::Trouble(tr("The snapshot work stopped.").to_string());
@@ -802,6 +834,33 @@ mod tests {
             !rt.look(1).unwrap().groups(),
             "a Syntakt plays its main alone"
         );
+    }
+
+    #[test]
+    fn the_title_is_the_snapshot_then_the_box_then_the_deck_type() {
+        let dn2 = BoxId::digitone_ii();
+        assert_eq!(
+            deck_title(Some("Set A"), "Digitone II", Some(&dn2)),
+            "Set A"
+        );
+        assert_eq!(deck_title(None, "Digitone II", Some(&dn2)), "Digitone II");
+        assert_eq!(deck_title(Some(""), "", Some(&dn2)), "Digitone II");
+        assert_eq!(deck_title(None, "", None), "Overbridge");
+    }
+
+    #[test]
+    fn a_loaded_snapshot_is_forgotten_when_its_box_goes() {
+        let mut rt = Runtime::detached(true);
+        rt.set(0, true);
+        rt.take_told(0, snapshot_job::Told::Loaded("Set A".into()));
+        assert_eq!(rt.look(0).unwrap().title(), "Set A");
+        rt.take_boxes(vec![BoxId::digitone_ii()]);
+        assert_eq!(rt.look(0).unwrap().loaded.as_deref(), Some("Set A"));
+        rt.take_boxes(Vec::new());
+        assert_eq!(rt.look(0).unwrap().loaded, None, "the box went away");
+        rt.take_told(0, snapshot_job::Told::Loaded("Set B".into()));
+        rt.choose(0, None);
+        assert_eq!(rt.look(0).unwrap().loaded, None, "another box");
     }
 
     #[test]

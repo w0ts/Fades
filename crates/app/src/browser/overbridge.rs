@@ -30,6 +30,14 @@ pub(super) struct Section {
     decks: [Option<String>; DECKS],
     /// The snapshot being renamed, and the name typed so far.
     renaming: Option<(PathBuf, String)>,
+    /// A device-type folder whose name was clicked: it opens or closes on
+    /// the next frame (its arrow keeps the state between runs).
+    toggle: Option<(String, bool)>,
+}
+
+/// The fold key of a device type's folder.
+fn folder_key(device_type: &str) -> String {
+    format!("overbridge/{device_type}")
 }
 
 /// The decks a snapshot of `device_type` may go onto.
@@ -150,7 +158,9 @@ impl Browser {
                 .collect();
         super::tree::one_step_in(ui, |ui| {
             for (device_type, entries) in folders {
-                crate::widgets::tree_item_icon(ui, false, Some(Icon::Folder), &device_type);
+                if !self.device_folder(ui, &device_type) {
+                    continue;
+                }
                 super::tree::one_step_in(ui, |ui| {
                     for entry in &entries {
                         self.snapshot_row(ui, entry);
@@ -160,8 +170,33 @@ impl Browser {
         });
     }
 
+    /// A device type's folder row: its fold arrow, then its name (a click
+    /// on either opens or closes it). Returns whether it is open.
+    fn device_folder(&mut self, ui: &mut Ui, device_type: &str) -> bool {
+        let forced = self
+            .overbridge
+            .toggle
+            .take_if(|(t, _)| t == device_type)
+            .map(|(_, open)| open);
+        let ((open, header), _) = crate::widgets::plus_row(ui, None, |ui| {
+            let (open, _) = crate::widgets::fold_arrow(ui, &folder_key(device_type), forced);
+            let header = crate::widgets::tree_head_item_mark(
+                ui,
+                Some(crate::widgets::Mark::Icon(Icon::Folder)),
+                crate::widgets::Work::default(),
+                device_type,
+            );
+            (open, header)
+        });
+        if header.clicked() {
+            self.overbridge.toggle = Some((device_type.to_string(), !open));
+            ui.ctx().request_repaint();
+        }
+        open
+    }
+
     fn snapshot_row(&mut self, ui: &mut Ui, entry: &Entry) {
-        let row = crate::widgets::tree_item_icon(ui, false, Some(Icon::Sequencer), &entry.name)
+        let row = crate::widgets::tree_item_icon(ui, false, Some(Icon::File), &entry.name)
             .interact(egui::Sense::drag())
             .on_hover_text(tooltip(entry));
         row.dnd_set_drag_payload(SnapshotDrag(entry.path.clone()));
