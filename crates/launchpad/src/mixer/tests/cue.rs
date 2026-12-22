@@ -1,4 +1,5 @@
-//! The cue pads: a tap pair, local or the Digitone's one track.
+//! The cue pads: a tap pair, local or the Digitone's (several tracks, or
+//! one at a time); the solo pads that cue.
 
 use super::*;
 use crate::live::types::{CUE_BRIGHT, CUE_DIM};
@@ -64,8 +65,9 @@ fn the_overviews_bottom_row_is_a_cue_pad_per_track_toggled_by_a_double_tap() {
 }
 
 #[test]
-fn the_cue_follows_the_digitone_one_track_at_a_time() {
+fn the_cue_follows_the_digitone_one_track_at_a_time_when_it_refuses_several() {
     let mut s = answered();
+    s.set_cue_single(true);
     s.set_cue_unit(CUE_DIM, 0x0004, 100, false);
     assert!(s.cue_unit && s.cued(2) && !s.cued(1));
     assert_eq!(
@@ -121,4 +123,53 @@ fn the_cue_rows_of_the_screen_cue_a_track_with_a_tap_pair() {
     }
     let mut s = on_view(&m, View::Mute);
     assert_eq!(cue_write(tap_pair(&mut s, 0, 0, 4000)).0, 0x0100);
+}
+
+#[test]
+fn the_digitones_cue_takes_several_tracks_and_keeps_its_mode() {
+    let mut s = answered();
+    s.set_cue_unit(CUE_BRIGHT, 0x0004, 100, false);
+    assert_eq!(
+        cue_write(tap_pair(&mut s, 5, 0, 1000)),
+        (0x0024, CUE_BRIGHT)
+    );
+    assert!(s.cued(5) && s.cued(2));
+    assert_eq!(
+        cue_write(tap_pair(&mut s, 2, 0, 2000)),
+        (0x0020, CUE_BRIGHT)
+    );
+    assert_eq!(cue_write(tap_pair(&mut s, 5, 0, 3000)), (0, 0));
+    assert_eq!(cue_write(tap_pair(&mut s, 1, 0, 4000)), (0x0002, CUE_DIM));
+}
+
+#[test]
+fn the_solo_pads_cue_with_the_digitones_cue() {
+    let mut s = answered();
+    assert!(
+        s.solo_cue_press(2, 1, 100).is_none(),
+        "no cue: the solo row solos"
+    );
+    assert!(matches!(
+        s.press(2, 1, 100),
+        Some(Write::Mask { solo: true, .. })
+    ));
+    assert_eq!(colour(&s, 2, 1), COLOR_SOLO);
+    s.set_cue_unit(CUE_DIM, 0, 200, false);
+    assert_eq!(colour(&s, 2, 1), COLOR_SOLO_NOCUE);
+    assert!(s.press(3, 1, 300).is_none(), "it no longer solos");
+    assert_eq!(cue_write(s.solo_cue_press(3, 1, 300)), (0x0008, CUE_DIM));
+    assert_eq!(
+        (colour(&s, 3, 1), colour(&s, 3, 0)),
+        (COLOR_SOLO_CUE, COLOR_CUE)
+    );
+    assert!(s.solo_cue_press(3, 2, 400).is_none() && s.solo_cue_press(3, 0, 400).is_none());
+    assert_eq!(s.scene_colour(6), COLOR_SOLO_NOCUE);
+    s.scene(6);
+    assert_eq!(s.scene_colour(6), COLOR_SOLO_CUE);
+    assert_eq!(colour(&s, 3, 3), COLOR_SOLO_CUE);
+    assert_eq!(cue_write(s.solo_cue_press(0, 2, 500)), (0x0108, CUE_DIM));
+    assert!(s.press(0, 3, 600).is_none() && s.press(0, 5, 600).is_some());
+    s.cue_unit_off();
+    assert_eq!(colour(&s, 3, 3), COLOR_NOSOLO);
+    assert!(s.solo_cue_press(3, 3, 700).is_none());
 }

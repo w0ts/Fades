@@ -3,6 +3,7 @@
 
 mod buttons;
 mod chords;
+mod cue;
 mod digitone;
 mod masks;
 mod messages;

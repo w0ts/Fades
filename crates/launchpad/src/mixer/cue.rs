@@ -1,10 +1,13 @@
 //! The track cue: a tap pair on a cue pad toggles a track's cue; local,
-//! until the Digitone says it has its own (one track at a time).
+//! until the Digitone says it has its own. Several tracks may be cued (a
+//! Digitone that refuses several: one at a time). With the Digitone's cue
+//! the solo pads cue too, at one press.
 
-use crate::live::types::TRACKS;
+use crate::live::types::{CUE_DIM, CUE_OFF, TRACKS};
 
 use super::{
-    COLUMNS, CUE_HOLD_MS, CUE_ROW, CUE_TAP_MS, MUTE_SOLO_ROWS, Mixer, View, Write, msc_group,
+    COLUMNS, CUE_HOLD_MS, CUE_ROW, CUE_TAP_MS, CueWidth, MUTE_SOLO_ROWS, Mixer, OVERVIEW_SOLO_ROW,
+    PAD_ROWS, View, Write, msc_group, row_from_top,
 };
 
 impl Mixer {
@@ -28,22 +31,75 @@ impl Mixer {
             }
         }
         self.cue_tap = None; // a third tap starts afresh
-        if self.cue_unit {
+        self.cue_toggle(track, now_ms)
+    }
+
+    /// Track `track`'s cue toggled (a cue pad's tap pair, a solo pad that
+    /// cues, scene 7 held + a track pad): the whole new cue mask. Several
+    /// tracks may be cued; a Digitone that cues one at a time gets the
+    /// track alone (or nothing, when it was the cued one). The mode stays
+    /// the Digitone's while tracks are added. `None` past the last track.
+    pub fn cue_toggle(&mut self, track: u8, now_ms: u32) -> Option<Write> {
+        if usize::from(track) >= TRACKS {
+            return None;
+        }
+        if self.cue_unit && self.cue_width == CueWidth::One {
             self.cue = if self.cued(track) { 0 } else { 1 << track };
-            self.cue_mode = u8::from(self.cue != 0);
-            self.cue_held = Some(now_ms);
         } else {
             self.cue ^= 1 << track;
         }
+        let mode = match (self.cue != 0, self.cue_unit) {
+            (false, _) => CUE_OFF,
+            (true, true) if self.cue_mode != CUE_OFF => self.cue_mode,
+            (true, _) => CUE_DIM,
+        };
+        if self.cue_unit {
+            self.cue_mode = mode;
+            self.cue_held = Some(now_ms);
+        }
         Some(Write::Cue {
             mask: self.cue,
-            mode: u8::from(self.cue != 0),
+            mode,
         })
     }
 
+    /// A solo pad (the overview's solo row, the mute / solo / cue screen's
+    /// solo rows) with the Digitone's track cue: one press toggles that
+    /// track's cue, and the pad no longer solos. `None` for any other pad,
+    /// and without the Digitone's cue (then the pad solos, `press`).
+    pub fn solo_cue_press(&mut self, x: u8, y: u8, now_ms: u32) -> Option<Write> {
+        let overview_row =
+            self.view == View::Overview && y < PAD_ROWS && row_from_top(y) == OVERVIEW_SOLO_ROW;
+        let screen_row = self.view.is_mute_solo() && y < MUTE_SOLO_ROWS && msc_group(y) == 1;
+        if !self.cue_unit || x >= COLUMNS || !(overview_row || screen_row) {
+            return None;
+        }
+        self.cue_toggle(self.pad_track(x, y), now_ms)
+    }
+
+    /// The Digitone refused a cue of several tracks (`single`): one track
+    /// at a time from then on.
+    pub fn set_cue_single(&mut self, single: bool) {
+        self.cue_width = if single {
+            CueWidth::One
+        } else {
+            CueWidth::Several
+        };
+    }
+
+    /// The Digitone cues one track at a time.
+    pub fn cue_single(&self) -> bool {
+        self.cue_width == CueWidth::One
+    }
+
+    /// The Digitone has the track cue: the solo pads cue.
+    pub fn cue_unit(&self) -> bool {
+        self.cue_unit
+    }
+
     /// The Digitone's track cue (a status, or CUE SET's answer: `ack`):
-    /// mode 0 off, 1 dim, 2 bright, the one cued track's bit. From then on
-    /// a cue is one track at a time, and the pads show the Digitone's. A
+    /// mode 0 off, 1 dim, 2 bright, the cued tracks' bits. From then on the
+    /// pads show the Digitone's, and the solo pads cue. A
     /// status within `CUE_HOLD_MS` of a press is older than the press: not
     /// taken.
     pub fn set_cue_unit(&mut self, mode: u8, mask: u16, now_ms: u32, ack: bool) {

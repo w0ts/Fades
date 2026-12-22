@@ -39,6 +39,20 @@ pub enum Lpcmd {
     No,
 }
 
+/// What the client knows of the multi-track cue (CUE SET with several
+/// bits): no protocol number announces it, so the answers tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CueMulti {
+    /// No cue of several tracks sent or reported yet.
+    #[default]
+    Unknown,
+    /// Several bits taken (or reported): several tracks may be cued.
+    Yes,
+    /// Several bits refused while unknown: a build that cues one track at
+    /// a time.
+    No,
+}
+
 /// What a message from the Digitone was.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
@@ -149,6 +163,9 @@ pub struct Live {
     pub(super) scale_set_refused: u32,
     pub(super) mix_set_refused: u32,
     pub(super) cue_set_refused: u32,
+    pub(super) cue_multi: CueMulti,
+    /// The last CUE SET of several bits (0: none in flight).
+    pub(super) cue_multi_seq: u16,
 
     // ---- the last answers, until taken ----
     /// The last SCALE (or SCALE SET) answer; kept, a SCALE SET answer only
@@ -247,6 +264,8 @@ impl Live {
             scale_set_refused: 0,
             mix_set_refused: 0,
             cue_set_refused: 0,
+            cue_multi: CueMulti::Unknown,
+            cue_multi_seq: 0,
             sc: Scale::default(),
             scale_fresh: false,
             mixer: None,

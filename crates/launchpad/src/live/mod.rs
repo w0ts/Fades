@@ -10,7 +10,7 @@ pub mod seq;
 mod status;
 pub mod types;
 
-pub use client::{Input, Live, Lpcmd, NOTES, STATUS_FRESH_MS};
+pub use client::{CueMulti, Input, Live, Lpcmd, NOTES, STATUS_FRESH_MS};
 pub use requests::StepEdit;
 
 #[cfg(test)]

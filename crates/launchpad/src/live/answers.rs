@@ -4,7 +4,7 @@
 
 use fades_dn2::wishes::frame::Reply;
 
-use super::client::{Live, Lpcmd};
+use super::client::{CueMulti, Live, Lpcmd};
 use super::replies::SCALE_PROTO_ROOT;
 use super::status::{u16be, u32be};
 use super::types::{
@@ -285,6 +285,12 @@ impl Live {
     #[must_use]
     pub fn grid_ok(&self) -> bool {
         self.grid_ok
+    }
+
+    /// CUE SET may carry several tracks: not known to be refused.
+    #[must_use]
+    pub fn cue_multi_ok(&self) -> bool {
+        self.cue_multi != CueMulti::No
     }
 
     #[must_use]

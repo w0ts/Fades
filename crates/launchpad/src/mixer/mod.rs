@@ -7,7 +7,10 @@
 //! The overview, a pad row per thing from the top: volume, pan, delay,
 //! reverb, chorus (each in its fader's colour, a press opens that sub
 //! mode), mute (green, dim when muted), solo (blue when soloed, dim when
-//! not), cue (pink when cued, dim when not; a tap pair toggles it).
+//! not), cue (pink when cued, dim when not; a tap pair toggles it). With
+//! the Digitone's track cue the solo pads are cue pads (purple when cued,
+//! dim when not; one press toggles it), on the overview and the mute /
+//! solo / cue screen alike.
 //!
 //! The fader views are 8-pad faders (the bottom pad is 0 and lights
 //! nothing), pan a bar from the centre pair out to the value. The mute,
@@ -39,6 +42,15 @@ pub use views::View;
 use crate::act::{Act, ActKind};
 use crate::live::types::{self, MixParam};
 
+/// How many tracks the Digitone's cue takes at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CueWidth {
+    /// Several (the multi-track cue, or not known to be refused).
+    Several,
+    /// One at a time: it refused several.
+    One,
+}
+
 /// Pad columns: tracks a bank.
 pub const COLUMNS: u8 = 8;
 /// Tracks 1-8, 9-16.
@@ -68,6 +80,10 @@ pub const COLOR_NOSOLO: u8 = 47;
 /// Cue: pink when cued, its third when not.
 pub const COLOR_CUE: u8 = 53;
 pub const COLOR_NOCUE: u8 = 55;
+/// A solo pad that cues (the Digitone has the track cue): purple when the
+/// track is cued, its third when not; scene 7's purple outside the mixer.
+pub const COLOR_SOLO_CUE: u8 = 48;
+pub const COLOR_SOLO_NOCUE: u8 = 51;
 
 /// After a cue press the Digitone's status is not believed this long (its
 /// answer to CUE SET is).
@@ -111,7 +127,8 @@ pub enum Write {
     },
     /// MUTE SET: the whole new mute (or solo) mask, bit t = track t.
     Mask { solo: bool, mask: u16 },
-    /// The whole new cue mask (bit t = track t), mode 1 dim / 0 off.
+    /// The whole new cue mask (bit t = track t), mode 0 off, 1 dim, 2
+    /// bright.
     Cue { mask: u16, mode: u8 },
 }
 
@@ -181,10 +198,12 @@ pub struct Mixer {
     /// A press changed the local copy at this time.
     held: Option<u32>,
     /// The cued tracks (bit t = track t): local until the Digitone says
-    /// its own, then its one track.
+    /// its own, then the Digitone's.
     cue: u16,
-    /// The Digitone has the track cue: one track at a time.
+    /// The Digitone has the track cue.
     cue_unit: bool,
+    /// How many tracks its cue takes (one, once it refused several).
+    cue_width: CueWidth,
     /// Its mode: 0 off, 1 dim, 2 bright.
     cue_mode: u8,
     /// A press changed the cue at this time.
@@ -215,6 +234,7 @@ impl Mixer {
             held: None,
             cue: 0,
             cue_unit: false,
+            cue_width: CueWidth::Several,
             cue_mode: 0,
             cue_held: None,
             cue_tap: None,

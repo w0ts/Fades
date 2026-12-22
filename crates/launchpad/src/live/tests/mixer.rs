@@ -1,10 +1,10 @@
 //! MIXER and its writes, SCALE and SCALE SET, ERASE, CUE SET.
 
-use super::super::Live;
 use super::super::types::{
     CMD_CUE_SET, CMD_LIVE, CMD_MIXER, CMD_MIXER_SET, CMD_MUTE_SET, CMD_SCALE, CMD_SCALE_SET,
     CUE_BRIGHT, CUE_DIM, CUE_OFF, MixParam, ROOT_UNCHANGED, State,
 };
+use super::super::{CueMulti, Live};
 use super::{cmd_args, live, reply_to, status_at, status_bytes};
 
 /// A MIXER answer: mute tracks 1 and 3, solo 16, active 5; track i: VOL
@@ -259,9 +259,53 @@ fn cue_set_request_bytes_and_one_request_per_call() {
         [0, 0, 0]
     );
     assert!(d.cue_set(430, 3, 1).is_none());
-    assert!(d.cue_set(430, CUE_DIM, 3).is_none() && d.cue_set(430, CUE_DIM, 0x8001).is_none());
+    assert_eq!(
+        cmd_args(&d.cue_set(430, CUE_DIM, 0x8001).unwrap())[1..],
+        [1, 0x80, 1],
+        "several tracks (the multi-track cue)"
+    );
+    assert_eq!(d.cue_multi_seq, d.seq);
     d.state = State::Asking;
     assert!(d.cue_set(440, CUE_DIM, 1).is_none());
+}
+
+#[test]
+fn cue_set_learns_whether_several_tracks_are_taken() {
+    let mut d = live(0);
+    status14(&mut d, 300, 14, 131, 0, 0);
+    assert!(d.cue_multi_ok(), "not known: several may be sent");
+    let _ = d.cue_set(400, CUE_DIM, 0x0001).unwrap();
+    let one = d.seq;
+    reply_to(&mut d, one, CMD_CUE_SET, 2, &[]);
+    assert_eq!(
+        d.cue_multi,
+        CueMulti::Unknown,
+        "one track refused: says nothing of several"
+    );
+    let _ = d.cue_set(500, CUE_DIM, 0x0003).unwrap();
+    let two = d.seq;
+    reply_to(&mut d, two, CMD_CUE_SET, 2, &[]);
+    assert_eq!(d.cue_multi, CueMulti::No);
+    assert!(!d.cue_multi_ok() && d.cue_set(600, CUE_DIM, 0x0003).is_none());
+    assert!(
+        d.cue_set(610, CUE_DIM, 0x0002).is_some(),
+        "one track still goes"
+    );
+
+    let mut d = live(0);
+    status14(&mut d, 300, 14, 131, 0, 0);
+    let _ = d.cue_set(400, CUE_DIM, 0x0005).unwrap();
+    let s = d.seq;
+    reply_to(&mut d, s, CMD_CUE_SET, 0, &[1, 1, 0, 0x05, 90, 50]);
+    assert_eq!(d.cue_multi, CueMulti::Yes);
+    let _ = d.cue_set(500, CUE_DIM, 0x0003).unwrap();
+    let s = d.seq;
+    reply_to(&mut d, s, CMD_CUE_SET, 2, &[]);
+    assert_eq!(
+        d.cue_multi,
+        CueMulti::Yes,
+        "a later refusal does not undo it"
+    );
 }
 
 #[test]

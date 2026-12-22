@@ -117,6 +117,7 @@ impl Surface {
         }
         tracks_off(&mut self.track_held, out);
         self.mute_on = false;
+        self.cue_on = false;
         self.rh_cancel();
         if let Some(t) = self.erase.take() {
             out.push(Act::new(ActKind::Erase, t, 0));

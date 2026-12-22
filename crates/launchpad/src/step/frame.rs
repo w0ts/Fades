@@ -1,8 +1,8 @@
 //! The 64 pads' lights.
 
 use super::{
-    BLOCK, COLOR_CHORD, COLOR_HEAD, COLOR_MUTED, COLOR_MUTED_CURRENT, COLOR_OFF, COLOR_ON,
-    COLOR_PAGE_LOOP, COLOR_PAGE_ON, COLOR_PAGE_PLAY, COLOR_PLAYHEAD, COLOR_PLAYHEAD_NOTE,
+    BLOCK, COLOR_CHORD, COLOR_CUED, COLOR_HEAD, COLOR_MUTED, COLOR_MUTED_CURRENT, COLOR_OFF,
+    COLOR_ON, COLOR_PAGE_LOOP, COLOR_PAGE_ON, COLOR_PAGE_PLAY, COLOR_PLAYHEAD, COLOR_PLAYHEAD_NOTE,
     COLOR_SECTION, COLOR_TRACK_CURRENT, COLOR_TRACK_IDLE, COLOR_TRACK_PLAYING, Ctx, HEAD_MS, Kind,
     LOOP_PAD_X, QUAD, REFUSE_MS, STALE_MS, STEP_ROWS_FROM, Steps, byte,
 };
@@ -80,7 +80,9 @@ impl Steps {
     /// A drum track pad: muted, down or playing, current, idle.
     fn track_colour(&self, c: &Ctx, track: u8) -> u8 {
         let current = track == c.notes.track;
-        if (c.mute >> track) & 1 != 0 {
+        if (c.cue >> track) & 1 != 0 {
+            COLOR_CUED
+        } else if (c.mute >> track) & 1 != 0 {
             if current {
                 COLOR_MUTED_CURRENT
             } else {

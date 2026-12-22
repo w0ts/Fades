@@ -2,7 +2,7 @@
 //! live and while the Digitone has not refused that command; arguments it
 //! would refuse are not sent (`None`). Any request keeps the lease.
 
-use super::client::{Live, SUB_ERASE};
+use super::client::{CueMulti, Live, SUB_ERASE};
 use super::types::{
     BANK_PLAYING, BANKS, CHAIN_CLEAR, CHAIN_MAX, CHAIN_MIN, CHAIN_READ, CHAIN_SET, CMD_CHAIN,
     CMD_CUE_SET, CMD_GRID, CMD_LENGTH, CMD_LIVE, CMD_LOOP, CMD_MESSAGE, CMD_MIXER, CMD_MIXER_SET,
@@ -210,12 +210,19 @@ impl Live {
         self.send_live(now_ms, ok, CMD_MUTE_SET, &[which, hi, lo])
     }
 
-    /// CUE SET (protocol 14 only): `mode` 0..2, `mask` at most one bit. One
-    /// request a call, no retry.
+    /// CUE SET (protocol 14 only): `mode` 0..2, `mask` the cued tracks
+    /// (several bits with the multi-track cue; never again once this
+    /// Digitone refused several). One request a call, no retry.
     pub fn cue_set(&mut self, now_ms: u32, mode: u8, mask: u16) -> Option<Vec<u8>> {
         let [hi, lo] = be(mask);
-        let ok = self.proto14() && mode <= CUE_BRIGHT && mask.count_ones() <= 1;
-        self.send_live(now_ms, ok, CMD_CUE_SET, &[mode, hi, lo])
+        let several = mask.count_ones() > 1;
+        let ok =
+            self.proto14() && mode <= CUE_BRIGHT && !(several && self.cue_multi == CueMulti::No);
+        let sent = self.send_live(now_ms, ok, CMD_CUE_SET, &[mode, hi, lo]);
+        if sent.is_some() {
+            self.cue_multi_seq = if several { self.seq } else { 0 };
+        }
+        sent
     }
 
     /// LIVE ERASE: bit t of `tracks` erases track t as it plays; 0 all off.

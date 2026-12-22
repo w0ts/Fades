@@ -144,11 +144,14 @@ fn the_cue_pads_follow_the_digitones_cue() {
     s.tick(2000);
     let out = double_tap(&mut s, 3, 0);
     let a = out[0];
-    assert_eq!((a.kind, a.note, a.step, a.vel), (ActKind::Cue, 0x08, 0, 1));
-    assert!(s.mix.cued(3) && !s.mix.cued(5));
+    assert_eq!((a.kind, a.note, a.step, a.vel), (ActKind::Cue, 0x28, 0, 1));
+    assert!(s.mix.cued(3) && s.mix.cued(5), "several tracks cued");
     assert_eq!(msg(&mut s), "CUE TRACK 4");
     s.on_live7(&l7);
-    assert!(s.mix.cued(3) && !s.mix.cued(5));
+    assert!(
+        s.mix.cued(3) && s.mix.cued(5),
+        "an older status within the hold"
+    );
     l7.cue_mask = 0x0008;
     l7.cue_ack = 1;
     s.on_live7(&l7);

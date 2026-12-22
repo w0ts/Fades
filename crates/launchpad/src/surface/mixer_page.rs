@@ -36,6 +36,11 @@ impl Surface {
             self.say_why_not();
             return;
         }
+        if let Some(w) = self.mix.solo_cue_press(ev.col, ev.row, self.now_ms) {
+            self.say_cue(self.mix.pad_track(ev.col, ev.row)); // a solo pad that cues
+            out.push(w.act());
+            return;
+        }
         if !self.mix_writes {
             if self.why_due() {
                 self.say("MIXER READ ONLY");

@@ -60,6 +60,11 @@ pub const COLOR_MUTE_DIM: u8 = 15;
 /// soloed.
 pub const COLOR_SOLO: u8 = mixer::COLOR_SOLO;
 pub const COLOR_SOLO_DIM: u8 = mixer::COLOR_NOSOLO;
+/// Scene 7 as the cue (the Digitone has the track cue): purple while a
+/// track is cued, its third while none is; held, the cued track pads are
+/// purple too. The mixer's solo pads that cue share it.
+pub const COLOR_CUE: u8 = mixer::COLOR_SOLO_CUE;
+pub const COLOR_CUE_DIM: u8 = mixer::COLOR_SOLO_NOCUE;
 /// A muted track pad; the muted current one.
 pub const COLOR_MUTED_PAD: u8 = step::COLOR_MUTED;
 pub const COLOR_MUTED_CURRENT: u8 = step::COLOR_MUTED_CURRENT;

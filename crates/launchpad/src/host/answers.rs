@@ -95,6 +95,7 @@ impl Host {
         s.set_grid_ok(d.grid_ok());
         s.set_step_mute(d.mute_ok());
         s.set_step_notes(d.notes_ok());
+        s.set_cue_multi(d.cue_multi_ok());
         s.set_chord_refused(d.chord_full());
         // one loop for the whole pattern, up to 128 steps; LENGTH lengthens it
         s.set_loop_unit(d.loop_ok(), STEPS_MAX_U8, d.length_ok());

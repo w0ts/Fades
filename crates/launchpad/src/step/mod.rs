@@ -103,6 +103,8 @@ pub const COLOR_TRACK_PLAYING: u8 = 5;
 /// red at half.
 pub const COLOR_MUTED: u8 = 7;
 pub const COLOR_MUTED_CURRENT: u8 = 6;
+/// PURPLE: a cued drum track pad while scene 7 (cue) is held.
+pub const COLOR_CUED: u8 = 48;
 /// BLUE: the playhead on a step without a trig; RED on one that plays.
 pub const COLOR_PLAYHEAD: u8 = 45;
 pub const COLOR_PLAYHEAD_NOTE: u8 = 5;
@@ -201,6 +203,9 @@ pub struct Ctx<'a> {
     pub held: Button,
     /// Bit t: track t is muted (its pad shows `COLOR_MUTED`).
     pub mute: u32,
+    /// Bit t: track t is cued and scene 7 (cue) is held: its pad shows
+    /// `COLOR_CUED`; 0 while it is not held.
+    pub cue: u32,
 }
 
 impl<'a> Ctx<'a> {
@@ -217,6 +222,7 @@ impl<'a> Ctx<'a> {
             unit: Unit::default(),
             held: Button::None,
             mute: 0,
+            cue: 0,
         }
     }
 }

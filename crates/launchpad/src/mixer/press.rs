@@ -79,7 +79,8 @@ impl Mixer {
     /// toggle their track: the write, the local copy changed at once. A
     /// fader pad is only held: `None`, the write comes at its release.
     /// `None` too before the Digitone's first answer, and for an overview
-    /// pad that opens a view (`open`) or a cue pad (`cue_press`).
+    /// pad that opens a view (`open`), a cue pad (`cue_press`) and a solo
+    /// pad that cues (`solo_cue_press`).
     pub fn press(&mut self, x: u8, y: u8, now_ms: u32) -> Option<Write> {
         if !self.have || x >= COLUMNS || y >= PAD_ROWS {
             return None;
@@ -88,13 +89,14 @@ impl Mixer {
         let w = match self.view {
             View::Overview => {
                 let r = row_from_top(y);
-                if r != OVERVIEW_MUTE_ROW && r != OVERVIEW_SOLO_ROW {
-                    return None;
+                if r != OVERVIEW_MUTE_ROW && (r != OVERVIEW_SOLO_ROW || self.cue_unit) {
+                    return None; // (the solo row cues with the Digitone's cue: solo_cue_press)
                 }
                 self.toggle_mask(track, r == OVERVIEW_SOLO_ROW)
             }
             v if v.is_mute_solo() => {
-                if y >= MUTE_SOLO_ROWS || msc_group(y) == 2 {
+                if y >= MUTE_SOLO_ROWS || msc_group(y) == 2 || (msc_group(y) == 1 && self.cue_unit)
+                {
                     return None;
                 }
                 self.toggle_mask(track, msc_group(y) == 1)

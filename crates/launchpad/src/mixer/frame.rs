@@ -3,7 +3,8 @@
 use crate::lpx::frame::Frame;
 
 use super::views::{
-    HOLD_COLOUR, cue_colour, mute_solo_colour, pan_lit, scene_colour, steps, value, volume_lit,
+    HOLD_COLOUR, cue_colour, mute_solo_colour, pan_lit, scene_colour, solo_cue_colour, steps,
+    value, volume_lit,
 };
 use super::{
     COLUMNS, CUE_ROW, HOLD_STEP_MS, HOLD_STEPS, MUTE_SOLO_ROWS, Mixer, OVERVIEW_LAST_VALUE_ROW,
@@ -29,6 +30,9 @@ impl Mixer {
     /// its view is shown, its third otherwise; mute, solo and cue bright
     /// while their screen is shown; 0 for a button with no job.
     pub fn scene_colour(&self, idx: u8) -> u8 {
+        if self.cue_unit && View::from_scene(idx) == Some(View::Solo) {
+            return solo_cue_colour(self.view.is_mute_solo()); // its pads cue
+        }
         scene_colour(self.view, idx)
     }
 
@@ -71,7 +75,7 @@ impl Mixer {
         let track = mute_solo_track(x, y);
         match msc_group(y) {
             0 => mute_solo_colour(self.muted_bit(track), false),
-            1 => mute_solo_colour(self.soloed_bit(track), true),
+            1 => self.solo_pad(track),
             _ => cue_colour(self.cued(track)),
         }
     }
@@ -86,9 +90,17 @@ impl Mixer {
         }
         match r {
             OVERVIEW_MUTE_ROW => mute_solo_colour(self.muted_bit(track), false),
-            OVERVIEW_SOLO_ROW => mute_solo_colour(self.soloed_bit(track), true),
+            OVERVIEW_SOLO_ROW => self.solo_pad(track),
             _ => 0,
         }
+    }
+
+    /// A solo pad: blue as solo, purple when it cues (the Digitone's cue).
+    fn solo_pad(&self, track: u8) -> u8 {
+        if self.cue_unit {
+            return solo_cue_colour(self.cued(track));
+        }
+        mute_solo_colour(self.soloed_bit(track), true)
     }
 
     fn muted_bit(&self, track: u8) -> bool {

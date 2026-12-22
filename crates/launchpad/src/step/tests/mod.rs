@@ -89,6 +89,7 @@ impl Rig {
             unit: self.unit,
             held: self.held,
             mute: self.mute,
+            cue: 0,
         }
     }
 
@@ -129,6 +130,7 @@ impl Rig {
             unit: self.unit,
             held: self.held,
             mute: self.mute,
+            cue: 0,
         };
         self.s.pad(&mut c, x, y, v, &mut out);
         self.n = c.notes;

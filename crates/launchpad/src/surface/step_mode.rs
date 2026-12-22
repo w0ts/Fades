@@ -41,6 +41,7 @@ impl Surface {
             },
             held,
             mute: self.mute_mask(),
+            cue: self.cue_shown(),
         }
     }
 
@@ -77,6 +78,15 @@ impl Surface {
     /// A pad in a step mode (or the release of one held into another
     /// mode).
     pub(super) fn step_pad(&mut self, ev: Ev, out: &mut Vec<Act>) {
+        if self.cue_on
+            && ev.value != 0
+            && ev.row < STEP_ROWS_FROM
+            && ev.col < super::input::QUADRANT
+            && let Some(t) = self.step.pad_track(ev.col, ev.row)
+        {
+            self.cue_toggle(t, out); // a drum track pad: cued, neither selected nor played
+            return;
+        }
         if self.mute_on && ev.value != 0 {
             if !self.step_mute_pad(ev, out) {
                 self.step_logic_pad(ev, out);

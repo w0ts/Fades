@@ -6,7 +6,7 @@
 
 use fades_dn2::wishes::frame::{Reply, decode_reply};
 
-use super::client::{Input, Live, Lpcmd};
+use super::client::{CueMulti, Input, Live, Lpcmd};
 use super::seq;
 use super::types::{
     CMD_CHAIN, CMD_CUE_SET, CMD_GRID, CMD_LENGTH, CMD_LIVE, CMD_LOOP, CMD_MESSAGE, CMD_MIXER,
@@ -407,8 +407,17 @@ impl Live {
             p.cue_vol = d[4];
             p.cue_bal = d[5];
             p.cue_ack = 1;
+            if r.seq == self.cue_multi_seq || p.cue_mask.count_ones() > 1 {
+                self.cue_multi = CueMulti::Yes; // several bits taken (or reported)
+            }
             self.live7_fresh = true;
             return false;
+        }
+        if r.status == ST_NOT_UNDERSTOOD
+            && r.seq == self.cue_multi_seq
+            && self.cue_multi == CueMulti::Unknown
+        {
+            self.cue_multi = CueMulti::No; // a build that cues one track at a time
         }
         if r.status == ST_NOT_UNDERSTOOD || r.status == ST_BUSY {
             self.cue_set_refused += 1;

@@ -43,6 +43,13 @@ impl Surface {
             self.page_press(ev, out);
             return;
         }
+        if press && self.cue_on && self.mode == Mode::Note && ev.row < TRACK_ROWS {
+            let t = super::note_mode::track_of_pad(ev.row, ev.col);
+            if !super::note_mode::no_track(t) {
+                self.cue_toggle(t, out);
+            }
+            return;
+        }
         if press && self.mute_on && self.mode == Mode::Note && ev.row < TRACK_ROWS {
             let t = super::note_mode::track_of_pad(ev.row, ev.col);
             if !super::note_mode::no_track(t) {
@@ -288,6 +295,14 @@ impl Surface {
             self.mute_on = false;
             return;
         }
+        if ev.idx == SIDE_SOLO && !press && self.cue_on {
+            if own_scene {
+                self.cue_on = false; // (switched to the mixer or Session while held: no solo)
+            } else {
+                self.cue_button(false, out);
+            }
+            return;
+        }
         if ev.idx == SIDE_RECORD && !press {
             self.rec_release();
             return;
@@ -307,6 +322,7 @@ impl Surface {
             SIDE_RECORD if press && !session => self.record_button(out),
             SIDE_GRID if press && !session && self.grid.ok => self.grid_button(out),
             SIDE_MUTE if !session => self.mute_on = press,
+            SIDE_SOLO if press && !session && self.cue_gesture() => self.cue_button(true, out),
             SIDE_SOLO if press && !session => self.mask_toggle(self.notes.track, true, out),
             SIDE_START_STOP if press => self.start_stop(out),
             _ => {}

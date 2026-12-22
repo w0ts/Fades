@@ -2,7 +2,7 @@
 //! sequencer part (protocol 7), the loop (9, 10), the change signals (11),
 //! the mixer counter (12) and the cue (14); and the LIVE ON bits it shows.
 
-use super::client::{Live, NOTES};
+use super::client::{CueMulti, Live, NOTES};
 use super::seq;
 use super::types::{
     CHG_MIX, CHG_STEPS, Live7, MIXER_FALLBACK_MS, MIXER_FALLBACK12_MS, State, TRACKS,
@@ -202,6 +202,9 @@ impl Live {
             p.cue_vol = s[CUE_MODE_BYTE + 3];
             p.cue_bal = s[CUE_MODE_BYTE + 4];
             p.cue_ack = 0;
+            if p.cue_mask.count_ones() > 1 {
+                self.cue_multi = CueMulti::Yes; // several tracks cued on the panel
+            }
         }
     }
 

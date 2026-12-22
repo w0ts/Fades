@@ -5,7 +5,8 @@ use crate::live::types::{MixParam, MixTrack};
 
 use super::{
     COLOR_CUE, COLOR_MUTED, COLOR_NOCUE, COLOR_NOSOLO, COLOR_PAN, COLOR_PAN_DIM, COLOR_SEND,
-    COLOR_SEND_DIM, COLOR_SEND_ON, COLOR_SOLO, COLOR_UNMUTED, COLOR_VOL, COLOR_VOL_DIM,
+    COLOR_SEND_DIM, COLOR_SEND_ON, COLOR_SOLO, COLOR_SOLO_CUE, COLOR_SOLO_NOCUE, COLOR_UNMUTED,
+    COLOR_VOL, COLOR_VOL_DIM,
 };
 
 /// What the mixer shows. The first eight are the scene buttons' (top to
@@ -202,6 +203,15 @@ pub(super) fn mute_solo_colour(on: bool, solo: bool) -> u8 {
 /// A track's cue pad.
 pub(super) fn cue_colour(cued: bool) -> u8 {
     if cued { COLOR_CUE } else { COLOR_NOCUE }
+}
+
+/// A solo pad that cues (the Digitone's track cue): purple when cued.
+pub(super) fn solo_cue_colour(cued: bool) -> u8 {
+    if cued {
+        COLOR_SOLO_CUE
+    } else {
+        COLOR_SOLO_NOCUE
+    }
 }
 
 /// Scene button `idx`'s colour: a fader view's own while it is shown (the
