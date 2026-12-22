@@ -900,6 +900,7 @@ fn a_new_session_starts_as_the_last_one_ended() {
     h.app.execute(Action::Crossfader, Trigger::Set(0.8), &state);
     h.app.outbox.extend([
         Command::Deck(0, DeckCommand::SetTempo(1.05)),
+        Command::Deck(1, DeckCommand::SetKeylock(false)),
         Command::Sync(SyncCommand::SetSync(1, true)),
         Command::Sync(SyncCommand::SetClockBpm(128.0)),
     ]);
@@ -920,12 +921,17 @@ fn a_new_session_starts_as_the_last_one_ended() {
     let mut synced = status.clone();
     for deck in &mut synced.decks {
         deck.synced = true;
+        deck.keylock = true;
     }
     assert_eq!(next.app.current_status(&state), synced);
     assert!((state.mixer.channels[1].fader - 0.3).abs() < 1e-6);
     assert!(
         state.sync.synced[0] && state.sync.synced[1],
         "every deck starts synced"
+    );
+    assert!(
+        state.decks[..status.decks.len()].iter().all(|d| d.keylock),
+        "and with keylock on"
     );
     for d in &state.decks {
         assert!(!d.loaded, "no track comes back");

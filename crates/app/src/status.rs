@@ -158,11 +158,11 @@ impl App {
             view.set_move_mode(deck.move_mode);
             view.set_move_size(deck.move_size);
             self.outbox.extend([
-                Command::Deck(d, DeckCommand::SetKeylock(deck.keylock)),
+                // Every deck starts with keylock on and synced, whatever it
+                // was when the app closed (the User, 2026-12-22).
+                Command::Deck(d, DeckCommand::SetKeylock(true)),
                 Command::Deck(d, DeckCommand::SetKeyAdjust(deck.key_adjust)),
                 Command::Deck(d, DeckCommand::SetTempo(deck.tempo)),
-                // Every deck starts synced, whatever it was when the app
-                // closed.
                 Command::Sync(SyncCommand::SetSync(d, true)),
             ]);
             self.set_deck_kind(d, deck.deck_kind);
