@@ -144,7 +144,7 @@ impl DeckView {
     /// deck's zoom shows, the newest at the right edge, in the big view's
     /// look and colours; its − / + zoom it. An Overbridge deck set to loop
     /// shows a loop of bars standing still instead (`paint_loop`), its − / +
-    /// picking 1, 2 or 4 bars.
+    /// picking 1, 2, 4 or 8 bars.
     pub(crate) fn paint_recording(&mut self, ui: &mut Ui, rect: Rect) {
         let span = 2.0 * self.zoom_of(ZoomKind::Deck);
         let painter = ui.painter_at(rect);
@@ -238,11 +238,11 @@ impl DeckView {
             .map_or(loop_view::DEFAULT_BARS, |v| v.settings.loop_bars)
     }
 
-    /// The loop's − / +: a longer loop, a shorter one (1, 2 or 4 bars).
+    /// The loop's − / +: a longer loop, a shorter one (1, 2, 4 or 8 bars).
     fn loop_buttons(&mut self, ui: &mut Ui, rect: Rect) {
         let hints = [
-            "A longer loop: 1, 2 or 4 bars",
-            "A shorter loop: 4, 2 or 1 bar",
+            "A longer loop: 1, 2, 4 or 8 bars",
+            "A shorter loop: 8, 4, 2 or 1 bar",
         ];
         let Some(clicked) = Self::step_buttons(ui, rect, ("loop", self.index), hints) else {
             return;

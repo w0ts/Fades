@@ -107,7 +107,7 @@ pub struct DeckInput {
     /// An Overbridge deck's waveform stands still as a loop of bars
     /// instead of scrolling (`loop_view`).
     pub looped: bool,
-    /// The loop's length in bars (1, 2 or 4; see `loop_view::bars`).
+    /// The loop's length in bars (1, 2, 4 or 8; see `loop_view::bars`).
     pub loop_bars: u8,
     /// How much time the scope shows (an index of `scope::FREE_S` or,
     /// locked to the beat, of `scope::BEATS`).

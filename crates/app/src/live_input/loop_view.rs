@@ -1,4 +1,4 @@
-//! An Overbridge deck's waveform as a loop of 1, 2 or 4 bars that stands
+//! An Overbridge deck's waveform as a loop of 1, 2, 4 or 8 bars that stands
 //! still: the playhead sweeps from the bar line at the left to the right
 //! edge and writes what the box plays now over what it played a loop
 //! earlier. Pure: which stretches of the recording each part shows, and
@@ -7,7 +7,7 @@
 /// Beats in a bar.
 pub const BAR_BEATS: f64 = 4.0;
 /// The loop's lengths, in bars, shortest first.
-pub const LENGTHS: [u8; 3] = [1, 2, 4];
+pub const LENGTHS: [u8; 4] = [1, 2, 4, 8];
 /// The length a deck starts with.
 pub const DEFAULT_BARS: u8 = 2;
 
@@ -74,6 +74,9 @@ const SAME_BPM: f64 = 1e-9;
 /// How much of the way to the newest reading each frame goes: the
 /// readings come in audio blocks, and the beat is steadier than they are.
 const LEAN: f64 = 0.1;
+/// A clock that has not moved for this long (seconds of the recording)
+/// stands still: nothing plays, and the playhead stands with it.
+const STILL_S: f64 = 0.3;
 
 /// Where the master clock's beats fall in a recording: the beat at the
 /// recording's start, read from the clock's beat and the recording's end
@@ -82,9 +85,11 @@ const LEAN: f64 = 0.1;
 pub struct BeatClock {
     /// The beat at the recording's second 0, and the tempo it holds for.
     origin: Option<(f64, f64)>,
-    /// The clock's beat last read: a clock that stands still while the
-    /// recording goes on (nothing plays) keeps the loop going at its tempo.
+    /// The clock's beat last read.
     last_beat: Option<f64>,
+    /// The recording's end when the clock last moved, and the latest end.
+    moved_at_s: f64,
+    end_s: f64,
 }
 
 impl BeatClock {
@@ -96,6 +101,10 @@ impl BeatClock {
         }
         let moved = self.last_beat != Some(clock_beat);
         self.last_beat = Some(clock_beat);
+        self.end_s = end_s;
+        if moved {
+            self.moved_at_s = end_s;
+        }
         let read = clock_beat - end_s * bpm / 60.0;
         self.origin = match self.origin {
             Some((origin, held_bpm)) if (held_bpm - bpm).abs() < SAME_BPM => {
@@ -111,10 +120,14 @@ impl BeatClock {
         };
     }
 
-    /// The clock's beat at `at_s` in the recording, and its tempo.
+    /// The clock's beat at `at_s` in the recording, and its tempo; while
+    /// the clock stands still (nothing plays), the beat it stands on.
     pub fn beat_at(&self, at_s: f64) -> Option<(f64, f64)> {
-        self.origin
-            .map(|(origin, bpm)| (origin + at_s * bpm / 60.0, bpm))
+        let (origin, bpm) = self.origin?;
+        match self.last_beat {
+            Some(beat) if self.end_s - self.moved_at_s > STILL_S => Some((beat, bpm)),
+            _ => Some((origin + at_s * bpm / 60.0, bpm)),
+        }
     }
 }
 
@@ -126,7 +139,9 @@ mod tests {
     fn the_lengths_step_one_two_four_and_stay_at_the_ends() {
         assert_eq!(step(1, true), 2);
         assert_eq!(step(2, true), 4);
-        assert_eq!(step(4, true), 4);
+        assert_eq!(step(4, true), 8);
+        assert_eq!(step(8, true), 8);
+        assert_eq!(step(8, false), 4);
         assert_eq!(step(4, false), 2);
         assert_eq!(step(1, false), 1);
         assert_eq!(
@@ -195,16 +210,24 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_standing_still_keeps_the_loop_going_at_its_tempo() {
+    fn a_clock_standing_still_stops_the_playhead_on_its_beat() {
         let mut c = BeatClock::default();
         c.follow(20.0, 120.0, 5.0);
-        // Nothing plays: the clock stays on 20 while the box goes on.
+        // A short pause between two audio blocks: still on its tempo.
+        c.follow(20.0, 120.0, 5.1);
+        let (b, _) = c.beat_at(5.1).unwrap();
+        assert!((b - 20.2).abs() < 1e-12, "{b}");
+        // Nothing plays: the clock stays on 20 while the box goes on, and
+        // the playhead stands on 20 (the User, 2026-12-22: it wandered).
         c.follow(20.0, 120.0, 6.0);
         c.follow(20.0, 120.0, 7.0);
-        let (b, _) = c.beat_at(7.0).unwrap();
-        assert!((b - 24.0).abs() < 1e-12, "{b}");
+        assert_eq!(c.beat_at(7.0).unwrap().0, 20.0);
+        assert_eq!(c.beat_at(9.0).unwrap().0, 20.0);
         // Garbage is ignored.
         c.follow(f64::NAN, 120.0, 8.0);
-        assert!((c.beat_at(7.0).unwrap().0 - 24.0).abs() < 1e-12);
+        assert_eq!(c.beat_at(7.0).unwrap().0, 20.0);
+        // It plays again: the loop follows the clock at once.
+        c.follow(24.0, 120.0, 9.0);
+        assert!((c.beat_at(9.0).unwrap().0 - 24.0).abs() < 1e-12);
     }
 }
