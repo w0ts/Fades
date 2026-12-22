@@ -6,6 +6,8 @@
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
+use fades_sync::ClockCause;
+
 /// One deck's counters, shared between its deck and the app.
 #[derive(Debug, Default)]
 pub struct Dn2Watch {
@@ -17,6 +19,7 @@ pub struct Dn2Watch {
     unfollowed: AtomicU64,
     new_runs: AtomicU64,
     last_gap: AtomicU64,
+    last_move: AtomicU64,
     stops: AtomicU64,
 }
 
@@ -43,6 +46,8 @@ pub struct Dn2Counts {
     /// where the block before said it would be (quarter notes; about 0 for
     /// a resync).
     pub last_gap: f64,
+    /// What moved the master clock's beat at that run's block.
+    pub last_move: ClockCause,
     /// Stopped segments sent while the deck plays: the box stops.
     pub stops: u64,
 }
@@ -58,6 +63,7 @@ impl Dn2Watch {
             unfollowed: self.unfollowed.load(Relaxed),
             new_runs: self.new_runs.load(Relaxed),
             last_gap: f64::from_bits(self.last_gap.load(Relaxed)),
+            last_move: ClockCause::from_code(self.last_move.load(Relaxed)),
             stops: self.stops.load(Relaxed),
         }
     }
@@ -78,8 +84,9 @@ impl Dn2Watch {
         self.unfollowed.fetch_add(1, Relaxed);
     }
 
-    pub(crate) fn new_run(&self, gap: f64) {
+    pub(crate) fn new_run(&self, gap: f64, moved: ClockCause) {
         self.last_gap.store(gap.to_bits(), Relaxed);
+        self.last_move.store(moved.code(), Relaxed);
         self.new_runs.fetch_add(1, Relaxed);
     }
 

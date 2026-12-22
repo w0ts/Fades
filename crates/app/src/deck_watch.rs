@@ -141,7 +141,7 @@ pub(crate) fn changes(old: &Seen, new: &Seen) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
-fn letter(d: usize) -> char {
+pub(crate) fn letter(d: usize) -> char {
     char::from(b'A' + u8::try_from(d % 26).unwrap_or(0))
 }
 

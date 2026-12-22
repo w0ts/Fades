@@ -126,6 +126,9 @@ pub struct Dn2Deck {
     /// the master clock's jump.
     told_run: u64,
     next_beat: Option<f64>,
+    /// What moved the master clock's beat the deck is told next
+    /// (`note_clock_cause`), named with a new run in the log.
+    clock_cause: fades_sync::ClockCause,
     /// Seconds of output since the box was last told where the music is.
     untold: f64,
 }
@@ -179,6 +182,7 @@ impl Dn2Deck {
             watch: None,
             told_run: 0,
             next_beat: None,
+            clock_cause: fades_sync::ClockCause::default(),
             untold: 0.0,
         }
     }
@@ -382,6 +386,12 @@ impl Dn2Deck {
         self.leading.settle(clock, ch)
     }
 
+    /// What moved the master clock's beat that `follow` is told next
+    /// (`SyncState::moved` as it stood with that beat): a new run names it.
+    pub fn note_clock_cause(&mut self, moved: fades_sync::ClockCause) {
+        self.clock_cause = moved;
+    }
+
     /// Tells the box's stream where the master clock is at the first frame of the
     /// last block: the DN2's sequencer locks to it. `beat` and `bpm` are the
     /// master clock's; `master_stopped`: another deck is the master and has
@@ -446,7 +456,10 @@ impl Dn2Deck {
             return;
         };
         if before != 0 && run != 0 && run != before {
-            watch.new_run(expected.map_or(f64::NAN, |e| time.beats - e));
+            watch.new_run(
+                expected.map_or(f64::NAN, |e| time.beats - e),
+                self.clock_cause,
+            );
         } else if before != 0 && run == 0 && self.playing {
             watch.stop();
         }

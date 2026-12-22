@@ -1,5 +1,9 @@
+mod clock_cause;
 pub mod midi_clock;
 pub mod midi_clock_in;
+
+pub use clock_cause::ClockCause;
+use clock_cause::Realign;
 
 use fades_deck::{Deck, Grid, wrap_phase};
 
@@ -73,6 +77,8 @@ pub struct SyncState {
     /// Link is on and a master deck plays: the deck sets the session's tempo
     /// and beat phase instead of following them.
     pub leading: bool,
+    /// What moved the clock's beat on the last pass, besides counting on.
+    pub moved: ClockCause,
 }
 
 #[derive(Debug, Clone)]
@@ -106,6 +112,8 @@ pub struct Sync {
     /// phase meter showed): a deck moved off the phase on purpose starts
     /// there again after a stop.
     own_phase: [f64; MAX_DECKS],
+    /// A move from outside (Link, a set clock) since the last pass.
+    outside_cause: Option<ClockCause>,
 }
 
 /// What makes the clock take the master deck's beat again.
@@ -233,6 +241,7 @@ impl Default for Sync {
             multiple: [None; MAX_DECKS],
             beat_only: [false; MAX_DECKS],
             own_phase: [0.0; MAX_DECKS],
+            outside_cause: None,
         }
     }
 }
@@ -290,6 +299,8 @@ impl Sync {
             Command::SetClock { bpm, beat } if bpm.is_finite() && bpm > 0.0 && beat.is_finite() => {
                 self.state.clock_bpm = bpm.clamp(MIN_CLOCK_BPM, MAX_CLOCK_BPM);
                 self.state.clock_beat = beat;
+                self.state.moved = ClockCause::Set;
+                self.outside_cause = Some(ClockCause::Set);
             }
             _ => {}
         }
@@ -328,6 +339,7 @@ impl Sync {
         let delta = phase - self.state.clock_beat.rem_euclid(1.0);
         if delta > LINK_PHASE_EPSILON {
             self.state.clock_beat += delta;
+            self.outside_cause = Some(ClockCause::Link);
         }
     }
 
@@ -390,7 +402,7 @@ impl Sync {
             leads.get(m).and_then(Option::as_ref).is_none()
                 && decks[m].grid().is_some_and(|g| !Grid::is_constant(g))
         });
-        self.advance_clock(candidates, variable, frames, rate);
+        self.advance_clock(candidates, (variable, returned), frames, rate);
         let reference = self.phase_reference(candidates);
         let bar = self.bar_reference(candidates, leads);
         for (i, deck) in decks[..n].iter_mut().enumerate() {
@@ -608,7 +620,7 @@ impl Sync {
     fn advance_clock(
         &mut self,
         candidates: &[Candidate],
-        variable: bool,
+        (variable, back): (bool, bool),
         frames: usize,
         rate: u32,
     ) {
@@ -625,24 +637,33 @@ impl Sync {
             lead => lead,
         };
         let master = self.state.master;
-        let realign = std::mem::take(&mut self.master_beat.asked)
-            || self.master_beat.jumped
-            || master.is_some_and(|m| self.clock_master != Some(m) || !self.was_playing[m]);
+        let why = Realign {
+            before: self.clock_master,
+            changed: master.is_some_and(|m| self.clock_master != Some(m)),
+            started: master.is_some_and(|m| !self.was_playing[m]),
+            back,
+            jumped: self.master_beat.jumped,
+            asked: std::mem::take(&mut self.master_beat.asked),
+            playing: lead.is_some_and(|(_, _, playing)| playing),
+            variable,
+        };
+        let realign = why.asked || why.jumped || why.changed || why.started;
         self.clock_master = master;
         let seconds = frames as f64 / f64::from(rate);
-        match lead {
-            Some((bpm, beat, playing)) => {
-                self.state.clock_bpm = bpm;
-                if realign || !playing || variable {
-                    self.state.clock_beat = beat;
-                } else {
-                    self.state.clock_beat += seconds * bpm / 60.0;
-                }
+        let outside = self.outside_cause.take().unwrap_or_default();
+        self.state.moved = if let (Some((bpm, beat, playing)), Some(m)) = (lead, master) {
+            self.state.clock_bpm = bpm;
+            if realign || !playing || variable {
+                self.state.clock_beat = beat;
+                ClockCause::of_master(m, why)
+            } else {
+                self.state.clock_beat += seconds * bpm / 60.0;
+                outside
             }
-            None => {
-                self.state.clock_beat += seconds * self.state.clock_bpm / 60.0;
-            }
-        }
+        } else {
+            self.state.clock_beat += seconds * self.state.clock_bpm / 60.0;
+            outside
+        };
     }
 
     fn sync_once(&self, i: usize, deck: &mut Deck, tempo: bool, phase: bool) {
@@ -755,3 +776,6 @@ mod variable_tests;
 
 #[cfg(test)]
 mod box_lead_tests;
+
+#[cfg(test)]
+mod clock_cause_tests;

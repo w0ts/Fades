@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use fades_dn2::follow::Report;
 use fades_engine::dn2_watch::Dn2Counts;
+use fades_engine::{ClockCause, DECKS};
 
 /// How often the session looks.
 pub const EVERY: Duration = Duration::from_secs(1);
@@ -76,8 +77,10 @@ pub fn lines(before: &Seen, now: &Seen, out_rate: f64) -> Vec<Line> {
     }
     if let Some(d) = grew(n.new_runs, b.new_runs) {
         warn(format!(
-            "Overbridge: the box was started again {d}x while playing (total {}): it stops until a bar line; the master clock was {:+.4} beats off where it should be (about 0: a resync)",
-            n.new_runs, n.last_gap
+            "Overbridge: the box was started again {d}x while playing (total {}): it stops until a bar line; the master clock was {:+.4} beats off where it should be (about 0: a resync); moved by: {}",
+            n.new_runs,
+            n.last_gap,
+            clock_cause_words(n.last_move)
         ));
     }
     if let Some(d) = grew(n.stops, b.stops) {
@@ -87,6 +90,55 @@ pub fn lines(before: &Seen, now: &Seen, out_rate: f64) -> Vec<Line> {
     }
     report_lines(before, now, &mut out);
     out
+}
+
+/// A deck as the log names it: its letter, or the Track Editor's deck.
+fn deck_words(d: usize) -> String {
+    if d < DECKS {
+        format!("deck {}", crate::deck_watch::letter(d))
+    } else {
+        "the Track Editor's deck".to_owned()
+    }
+}
+
+/// What moved the master clock, in words.
+pub fn clock_cause_words(m: ClockCause) -> String {
+    match m {
+        ClockCause::Counted => "nothing named (the clock counted on)".to_owned(),
+        ClockCause::MasterChanged { from: Some(f), to } => {
+            format!(
+                "the master changed from {} to {}",
+                deck_words(f),
+                deck_words(to)
+            )
+        }
+        ClockCause::MasterChanged { from: None, to } => {
+            format!("{} became the master (none before)", deck_words(to))
+        }
+        ClockCause::MasterStarted(d) => format!("the master {} started", deck_words(d)),
+        ClockCause::MasterJumped(d) => {
+            format!(
+                "the master {} jumped (seek, cue, beat jump or loop)",
+                deck_words(d)
+            )
+        }
+        ClockCause::MasterBack(d) => {
+            format!(
+                "the master {} is back from a scratch or reverse",
+                deck_words(d)
+            )
+        }
+        ClockCause::SyncPressed => "SYNC or a phase sync was pressed".to_owned(),
+        ClockCause::MasterStopped(d) => format!("the master {} is stopped", deck_words(d)),
+        ClockCause::TempoMap(d) => {
+            format!(
+                "the master {}'s tempo changes along its track",
+                deck_words(d)
+            )
+        }
+        ClockCause::Link => "the Link session's phase".to_owned(),
+        ClockCause::Set => "the clock was set (a recorded set)".to_owned(),
+    }
 }
 
 /// What the box's stream reported differently.
@@ -206,6 +258,24 @@ mod tests {
         assert!(text[1].contains("100 ms silent"), "{}", text[1]);
         assert!(text[2].starts_with("Overbridge: 12 blocks"), "{}", text[2]);
         assert!(text[3].contains("+0.1250 beats"), "{}", text[3]);
+    }
+
+    #[test]
+    fn what_moved_the_clock_names_the_decks() {
+        let words = |m| clock_cause_words(m);
+        assert_eq!(
+            words(ClockCause::MasterChanged {
+                from: Some(0),
+                to: 2
+            }),
+            "the master changed from deck A to deck C"
+        );
+        assert_eq!(
+            words(ClockCause::MasterJumped(1)),
+            "the master deck B jumped (seek, cue, beat jump or loop)"
+        );
+        assert!(words(ClockCause::MasterStarted(DECKS)).contains("Track Editor"));
+        assert!(words(ClockCause::Counted).contains("counted on"));
     }
 
     #[test]

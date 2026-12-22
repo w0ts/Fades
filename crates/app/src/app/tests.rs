@@ -36,6 +36,7 @@ mod deck_loads;
 mod deck_memory;
 mod direct;
 mod discard_received;
+mod dn2_clock_jumps;
 mod dn2_deck;
 #[cfg(any(target_os = "macos", windows))]
 mod dn2_editor;

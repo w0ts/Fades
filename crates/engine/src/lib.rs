@@ -95,7 +95,7 @@ pub use fades_sync::midi_clock::MAX_SLIDE as MIDI_CLOCK_MAX_SLIDE;
 use fades_sync::midi_clock::{ClockSender, StartAt};
 use fades_sync::midi_clock_in::ClockReceiver;
 pub use fades_sync::{
-    Command as SyncCommand, DEFAULT_CLOCK_BPM, MAX_CLOCK_BPM, MIN_CLOCK_BPM, SyncState,
+    ClockCause, Command as SyncCommand, DEFAULT_CLOCK_BPM, MAX_CLOCK_BPM, MIN_CLOCK_BPM, SyncState,
 };
 use metronome::Metronome;
 pub use midi_clock::{
@@ -1841,7 +1841,10 @@ impl Renderer {
             });
         }
         self.decks[0].advance_keylock_clock(frames);
-        let clock_from = self.sync.state().clock_beat;
+        let (clock_from, moved_from) = {
+            let before = self.sync.state();
+            (before.clock_beat, before.moved)
+        };
         let beats_from: [Option<f64>; SLOTS] =
             std::array::from_fn(|i| self.decks[i].beat_position());
         if let Some(feed) = &mut self.input {
@@ -1910,6 +1913,7 @@ impl Renderer {
                 let buf = &mut self.deck_buffers[ch][..len];
                 deck.render(buf, &mut self.stem_strips[ch], filter);
                 let master_stopped = stopped_master.is_some_and(|m| m != ch);
+                deck.note_clock_cause(moved_from);
                 deck.follow(frames, (clock.clock_bpm, clock_from), master_stopped);
                 // The stems first: the screen reads no more of them than
                 // of the deck's sound.
