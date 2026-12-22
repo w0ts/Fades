@@ -26,8 +26,14 @@ pub const SAFETY_MS: f32 = 32.0;
 pub const LOW_SAFETY_MS: f32 = 8.0;
 /// The allowance the deck's settings may pick.
 pub const SAFETY_RANGE: std::ops::RangeInclusive<f32> = 2.0..=100.0;
-/// The output drops a backlog above this many targets.
-const BACKLOG_TARGETS: f64 = 6.0;
+/// The output drops a backlog above the target plus this many of its
+/// blocks (and two bursts): more than that is the output having stood
+/// still, and every frame of it is heard that much late.
+const BACKLOG_BLOCKS: f64 = 4.0;
+/// A ring that runs dry within this many blocks of priming was too small
+/// for what the output asks at once (it calls in bursts): the fill target
+/// grows instead of priming again into the same fall.
+const EARLY_DRY_BLOCKS: u32 = 8;
 
 /// The DN2's channels: main, then 16 track pairs, three returns, the input.
 pub const MAIN_LEFT: usize = 0;
@@ -123,6 +129,9 @@ pub struct Stats {
     pub aways: u64,
     /// Ring frames those returns skipped.
     pub away_frames: u64,
+    /// Times the fill target grew because the output asked for more at
+    /// once than it was sized for (a larger block, or blocks in bursts).
+    pub grown: u64,
 }
 
 /// A fill above this: the writer has gone round the ring since the reader
@@ -134,10 +143,21 @@ fn away_limit() -> f64 {
 #[derive(Debug)]
 pub struct Engine {
     out_rate: f64,
+    /// The largest block the output asked for: what the target is sized
+    /// for (it starts at the output's usual block).
     block: usize,
     max_block: usize,
-    /// Fill target, input frames.
+    /// Fill target, input frames: `target_frames` for `block`, plus
+    /// `extra`.
     target: f64,
+    /// Input frames the target grew by after the ring ran dry right after
+    /// priming (the output asks in bursts of blocks).
+    extra: f64,
+    /// Blocks played since the last prime, and the input frames they used.
+    run_blocks: u32,
+    run_used: f64,
+    /// The latency changed (the target grew) since `take_latency_moved`.
+    latency_moved: bool,
     /// The allowance for late transfers in it.
     safety_ms: f32,
     /// Blocks per USB transfer: what lands in the ring at once.
@@ -218,11 +238,13 @@ pub fn latency_frames(block: usize, out_rate: f64, fill: Fill) -> f64 {
 
 /// Above this fill the backlog is dropped; never more than the ring holds
 /// before the reader would be overrun.
-fn backlog_limit(target: f64, max_block: usize, burst: u32) -> f64 {
+/// `block_in`: one output block in input frames.
+fn backlog_limit(target: f64, max_block: usize, burst: u32, block_in: f64) -> f64 {
     let ring_room = (CAPACITY as u64 - MARGIN) as f64 - max_block as f64 * 2.0;
-    (target * BACKLOG_TARGETS)
+    let bursts = 2.0 * f64::from(burst);
+    (target + bursts + BACKLOG_BLOCKS * block_in)
         .min(ring_room)
-        .max(target + 2.0 * f64::from(burst))
+        .max(target + bursts)
 }
 
 impl Engine {
@@ -241,6 +263,10 @@ impl Engine {
             block,
             max_block,
             target,
+            extra: 0.0,
+            run_blocks: 0,
+            run_used: 0.0,
+            latency_moved: false,
             safety_ms: SAFETY_MS,
             blocks: transfer::DEFAULT_BLOCKS,
             burst: None,
@@ -264,6 +290,17 @@ impl Engine {
         self.max_block
     }
 
+    /// The block (output frames) the fill target is sized for: the largest
+    /// the output asked for.
+    pub fn block(&self) -> usize {
+        self.block
+    }
+
+    /// The fill target, input frames.
+    pub fn target(&self) -> f64 {
+        self.target
+    }
+
     fn fill(&self) -> Fill {
         Fill {
             safety_ms: self.safety_ms,
@@ -272,8 +309,43 @@ impl Engine {
         }
     }
 
+    /// How late the DN2's sound is heard, in output frames: the fill
+    /// target (grown if the output asked for more at once) plus the
+    /// resampler's look-ahead.
     pub fn latency_frames(&self) -> f64 {
-        latency_frames(self.block, self.out_rate, self.fill())
+        (self.target + RESAMPLER_DELAY_FRAMES) * self.out_rate / IN_RATE
+    }
+
+    /// Whether the latency changed since the last call (the target grew
+    /// for the output's blocks): the deck publishes it again.
+    pub fn take_latency_moved(&mut self) -> bool {
+        std::mem::take(&mut self.latency_moved)
+    }
+
+    /// The target for the current block, fill and learnt extra; never
+    /// more than half the ring.
+    fn sized_target(&self) -> f64 {
+        let half = (CAPACITY as u64 - MARGIN) as f64 / 2.0;
+        (target_frames(self.block, self.out_rate, self.fill()) + self.extra).min(half)
+    }
+
+    /// The output asked for `n` frames at once, more than the target was
+    /// sized for: size it for `n` and prime again on it (one short
+    /// silence), instead of running dry on every such block.
+    fn fit_block(&mut self, n: usize) {
+        if n <= self.block {
+            return;
+        }
+        self.block = n;
+        self.regrow();
+    }
+
+    /// A new target after `block` or `extra` grew: prime again on it.
+    fn regrow(&mut self) {
+        self.target = self.sized_target();
+        self.stats.grown += 1;
+        self.latency_moved = true;
+        self.restart();
     }
 
     /// The allowance for late transfers and the transfer size: a new fill
@@ -289,7 +361,7 @@ impl Engine {
         self.safety_ms = fill.safety_ms;
         self.blocks = blocks;
         self.burst = fill.burst;
-        self.target = target_frames(self.block, self.out_rate, self.fill());
+        self.target = self.sized_target();
         self.restart();
     }
 
@@ -308,6 +380,8 @@ impl Engine {
     /// Forgets the stream position (a new ring): primes again.
     pub fn restart(&mut self) {
         self.phase = Phase::Priming;
+        self.run_blocks = 0;
+        self.run_used = 0.0;
         self.staged = 0;
         self.ctl = FillController::new(IN_RATE, self.out_rate, self.target);
         for r in &mut self.rs {
@@ -341,6 +415,7 @@ impl Engine {
     /// Silence while priming. Real-time safe.
     pub fn render(&mut self, src: &mut (impl FrameSource + ?Sized), n: usize) {
         let n = n.min(self.max_block);
+        self.fit_block(n);
         self.out.fill(0.0);
         self.played = None;
         let Some(ratio) = self.steer(src) else {
@@ -377,9 +452,14 @@ impl Engine {
                     self.restart();
                     return None;
                 }
-                if fill > backlog_limit(self.target, self.max_block, self.fill().burst_frames()) {
+                let block_in = self.block as f64 * IN_RATE / self.out_rate;
+                let burst = self.fill().burst_frames();
+                if fill > backlog_limit(self.target, self.max_block, burst, block_in) {
                     self.stats.backlogs += 1;
                     self.stats.trimmed += src.skip((fill - self.target).floor() as u64);
+                    // On the target again, as after a prime.
+                    self.run_blocks = 0;
+                    self.run_used = 0.0;
                     return Some(self.ctl.update(self.target));
                 }
                 Some(self.ctl.update(fill))
@@ -438,9 +518,22 @@ impl Engine {
         }
         if made_all < n {
             self.stats.underruns += 1;
-            self.restart();
+            if self.run_blocks < EARLY_DRY_BLOCKS {
+                // The input the block lacked, and a margin: the output
+                // asks for more at once than the target holds.
+                // What the output took since the prime and this block
+                // wanted, beyond the target: the bursts it asks in.
+                let block_in = n as f64 * ratio + 4.0;
+                let wanted = self.run_used + block_in - self.target;
+                self.extra += wanted.max(block_in).ceil() + RESAMPLER_DELAY_FRAMES * 16.0;
+                self.regrow();
+            } else {
+                self.restart();
+            }
             return 0;
         }
+        self.run_blocks = self.run_blocks.saturating_add(1);
+        self.run_used += used as f64;
         used
     }
 }
@@ -760,3 +853,7 @@ mod tests {
         assert!(e.is_running(), "the same fill: nothing changes");
     }
 }
+
+#[cfg(test)]
+#[path = "audio_stall_tests.rs"]
+mod stall_tests;

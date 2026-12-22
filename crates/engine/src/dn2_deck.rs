@@ -270,6 +270,17 @@ impl Dn2Deck {
         self.audio.latency_frames() + lead
     }
 
+    /// Whether the latency changed since the last call: the ring's target
+    /// grew for what the output asks at once. Real-time safe.
+    pub fn take_latency_moved(&mut self) -> bool {
+        self.audio.take_latency_moved()
+    }
+
+    /// The deck's latency for the app (`Controller::dn2_latency`).
+    pub(crate) fn publish_latency(&self, slot: &std::sync::atomic::AtomicU64) {
+        slot.store(latency_ns(Some(self)), Ordering::Relaxed);
+    }
+
     /// [`Dn2Deck::latency_frames`] as a time at the output's rate.
     pub fn latency(&self) -> std::time::Duration {
         std::time::Duration::from_secs_f64(self.latency_frames() / self.rate)
@@ -347,6 +358,7 @@ impl Dn2Deck {
             return;
         };
         watch.ring(self.audio.stats, self.source.overruns());
+        watch.sized(self.audio.block(), self.audio.target());
         if self.audio.played().is_none() {
             watch.silent(frames as u64);
         }
@@ -572,11 +584,15 @@ impl crate::Renderer {
         let Some(slot) = self.stats.dn2_latency_ns.get(ch) else {
             return;
         };
-        let nanos = self.dn2[ch].as_ref().map_or(0, |deck| {
-            u64::try_from(deck.latency().as_nanos()).unwrap_or(u64::MAX)
-        });
-        slot.store(nanos, Ordering::Relaxed);
+        slot.store(latency_ns(self.dn2[ch].as_deref()), Ordering::Relaxed);
     }
+}
+
+/// A deck's latency in nanoseconds; 0 without a deck.
+fn latency_ns(deck: Option<&Dn2Deck>) -> u64 {
+    deck.map_or(0, |d| {
+        u64::try_from(d.latency().as_nanos()).unwrap_or(u64::MAX)
+    })
 }
 
 #[cfg(test)]
@@ -981,6 +997,34 @@ mod tests {
         assert!((published(&r) as f64 - want).abs() < 2.0);
         r.set_dn2(0, None);
         assert_eq!(published(&r), 0, "taken off: none");
+    }
+
+    /// The output asks for a larger block than the deck was built for (a
+    /// Bluetooth output after a stall): the ring is sized for it at once,
+    /// and the latency the app reads grows with it.
+    #[test]
+    fn a_larger_block_grows_the_ring_and_the_published_latency() {
+        let (r, _controller) = crate::channel(48_000);
+        let mut d = deck(None);
+        let before = d.latency_frames();
+        let mut strip = StemStrip::new(48_000.0);
+        let mut out = vec![0.0; 512];
+        d.render(&mut out, &mut strip, FILTER);
+        assert!(!d.take_latency_moved(), "the usual block: nothing moves");
+        let mut big = vec![0.0; 2 * 882];
+        d.render(&mut big, &mut strip, FILTER);
+        assert!(d.take_latency_moved());
+        assert!(!d.take_latency_moved(), "said once");
+        let grew = d.latency_frames() - before;
+        assert!((grew - (882.0 - 256.0)).abs() < 1e-6, "{grew}");
+        d.publish_latency(&r.stats.dn2_latency_ns[0]);
+        let want = d.latency_frames() / 48_000.0 * 1e9;
+        assert!((published(&r) as f64 - want).abs() < 2.0);
+        for _ in 0..20 {
+            d.render(&mut big, &mut strip, FILTER);
+        }
+        assert!(d.audio.is_running(), "it plays on the larger block");
+        assert_eq!(d.audio.stats.underruns, 0);
     }
 
     #[test]

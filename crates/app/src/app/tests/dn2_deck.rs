@@ -279,7 +279,8 @@ fn the_settings_show_the_deck_s_latency_and_the_switch_moves_it_by_the_lead() {
     h.frame();
     let latency = |h: &Harness| h.app.decks[0].dn2.look.as_ref().unwrap().latency;
     assert_eq!(latency(&h), None, "no engine deck yet: nothing to show");
-    let deck = Dn2Deck::new(Box::new(Tone { pos: 0 }), None, 48_000.0, 256, 4096, 1);
+    // built for the harness's block (`Harness::frame` renders 512)
+    let deck = Dn2Deck::new(Box::new(Tone { pos: 0 }), None, 48_000.0, 512, 4096, 1);
     let want = deck.latency_frames() / 48.0;
     h.app.outbox.push(Command::Dn2(0, Some(Box::new(deck))));
     h.frame();
@@ -315,7 +316,8 @@ fn the_usb_transfer_size_reaches_the_session_and_the_engine_s_deck() {
     h.app.set_deck_type(0, DeckType::Overbridge, &state);
     h.frame();
     assert_eq!(h.app.dn2.transfer(0), Some(24), "the session waits for it");
-    let deck = Dn2Deck::new(Box::new(Tone { pos: 0 }), None, 48_000.0, 256, 4096, 1);
+    // built for the harness's block (`Harness::frame` renders 512)
+    let deck = Dn2Deck::new(Box::new(Tone { pos: 0 }), None, 48_000.0, 512, 4096, 1);
     h.app.outbox.push(Command::Dn2(0, Some(Box::new(deck))));
     h.frame();
     let mut out = vec![0.0; 2 * 256];

@@ -23,6 +23,9 @@ pub struct Dn2Watch {
     overruns: AtomicU64,
     aways: AtomicU64,
     away_frames: AtomicU64,
+    grown: AtomicU64,
+    sized_block: AtomicU64,
+    target_frames: AtomicU64,
     silent_frames: AtomicU64,
     unfollowed: AtomicU64,
     new_runs: AtomicU64,
@@ -90,6 +93,13 @@ pub struct Dn2Counts {
     pub aways: u64,
     /// Ring frames those returns skipped.
     pub away_frames: u64,
+    /// Times the ring's target grew: the output asked for more at once
+    /// than it was sized for (a larger block, or blocks in bursts).
+    pub grown: u64,
+    /// The block (output frames) and the target (48 kHz frames) the ring
+    /// is sized for now.
+    pub sized_block: u64,
+    pub target_frames: u64,
     /// Output frames the deck played silent while it primed.
     pub silent_frames: u64,
     /// Blocks the deck played without telling the box where the music is
@@ -158,6 +168,9 @@ impl Dn2Watch {
             overruns: self.overruns.load(Relaxed),
             aways: self.aways.load(Relaxed),
             away_frames: self.away_frames.load(Relaxed),
+            grown: self.grown.load(Relaxed),
+            sized_block: self.sized_block.load(Relaxed),
+            target_frames: self.target_frames.load(Relaxed),
             silent_frames: self.silent_frames.load(Relaxed),
             unfollowed: self.unfollowed.load(Relaxed),
             new_runs: self.new_runs.load(Relaxed),
@@ -196,7 +209,15 @@ impl Dn2Watch {
         self.trimmed_frames.store(stats.trimmed, Relaxed);
         self.aways.store(stats.aways, Relaxed);
         self.away_frames.store(stats.away_frames, Relaxed);
+        self.grown.store(stats.grown, Relaxed);
         self.overruns.store(overruns, Relaxed);
+    }
+
+    /// The block (output frames) and target (ring frames) the deck's ring
+    /// is sized for.
+    pub(crate) fn sized(&self, block: usize, target: f64) {
+        self.sized_block.store(block as u64, Relaxed);
+        self.target_frames.store(target.round() as u64, Relaxed);
     }
 
     pub(crate) fn silent(&self, frames: u64) {

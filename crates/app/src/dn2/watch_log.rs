@@ -59,6 +59,18 @@ pub fn lines(before: &Seen, now: &Seen, out_rate: f64) -> Vec<Line> {
             ),
         );
     }
+    if let Some(d) = grew(n.grown, b.grown) {
+        say(
+            &mut out,
+            true,
+            format!(
+                "Overbridge: the output asked for more at once than the ring held {d}x (total {}): its target grew to {:.1} ms, sized for blocks of {} frames (the deck's latency grew with it)",
+                n.grown,
+                ms(n.target_frames, RING_RATE),
+                n.sized_block
+            ),
+        );
+    }
     if let Some(d) = grew(n.silent_frames, b.silent_frames) {
         say(
             &mut out,
@@ -353,6 +365,28 @@ mod tests {
         assert!(text[1].contains("100 ms silent"), "{}", text[1]);
         assert!(text[2].starts_with("Overbridge: 12 blocks"), "{}", text[2]);
         assert!(text[3].contains("+0.1250 beats"), "{}", text[3]);
+    }
+
+    #[test]
+    fn a_ring_grown_for_the_output_s_blocks_says_its_new_size() {
+        let now = Seen {
+            counts: Dn2Counts {
+                grown: 1,
+                sized_block: 882,
+                target_frames: 1_256,
+                ..Dn2Counts::default()
+            },
+            ..Seen::default()
+        };
+        let got = lines(&Seen::default(), &now, 44_100.0);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0]
+                .text
+                .contains("grew to 26.2 ms, sized for blocks of 882 frames"),
+            "{}",
+            got[0].text
+        );
     }
 
     #[test]

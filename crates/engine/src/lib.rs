@@ -1912,6 +1912,9 @@ impl Renderer {
                 }
                 let buf = &mut self.deck_buffers[ch][..len];
                 deck.render(buf, &mut self.stem_strips[ch], filter);
+                if deck.take_latency_moved() {
+                    deck.publish_latency(&self.stats.dn2_latency_ns[ch]);
+                }
                 let master_stopped = stopped_master.is_some_and(|m| m != ch);
                 deck.note_clock_cause(moved_from);
                 deck.note_master(clock.master);
