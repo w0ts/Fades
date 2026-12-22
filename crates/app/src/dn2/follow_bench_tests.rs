@@ -133,6 +133,8 @@ struct Bench {
     held: Vec<f32>,
     /// A step of the master clock at the next block.
     jump: f64,
+    /// The master clock's beat at each click heard in the deck's output.
+    heard: Vec<f64>,
 }
 
 impl Bench {
@@ -174,6 +176,7 @@ impl Bench {
             lost: 0,
             held: Vec::new(),
             jump: 0.0,
+            heard: Vec::new(),
         };
         (0..4).for_each(|_| b.send());
         b
@@ -237,9 +240,28 @@ impl Bench {
             self.beat += std::mem::take(&mut self.jump);
             self.deck
                 .render(&mut self.out, &mut self.strip, (FilterModel::Standard, 0.0));
+            self.hear();
             self.deck.follow(BLOCK, (BPM, self.beat), false);
             self.played += BLOCK as u64;
             self.beat += BLOCK as f64 * BPM / 60.0 / RATE;
+        }
+    }
+
+    /// The click in the block just rendered, if any: the master clock's
+    /// beat at its loudest output frame (the clock's beat is the block's
+    /// first frame's, as a track deck that leads it plays it).
+    fn hear(&mut self) {
+        let (k, peak) =
+            self.out[..2 * BLOCK]
+                .iter()
+                .step_by(2)
+                .enumerate()
+                .fold(
+                    (0, 0.0f32),
+                    |m, (k, x)| if x.abs() > m.1 { (k, x.abs()) } else { m },
+                );
+        if peak > 0.05 {
+            self.heard.push(self.beat + k as f64 * BPM / 60.0 / RATE);
         }
     }
 
@@ -410,4 +432,33 @@ fn a_jump_of_half_a_bar_starts_the_box_again_on_a_bar_as_before() {
     assert_eq!(b.dn2.starts, 2, "started again");
     let off = b.off_grid_ms(back, grid);
     assert!(off < 0.1, "back on the grid: {off} ms");
+}
+
+/// What is heard: the box answers its clicks on the clock's quarter notes
+/// through dn2d's follower, and the deck's output carries them against
+/// the beats a track deck leading the clock plays. Fades' own share (from
+/// the ring frame the box was told to the output frame it is heard at) is
+/// exact: measured 0.02 ms. The whole offset is where dn2d puts the box's
+/// clicks in the ring: without the box's pulse dn2d estimates its round
+/// trip, and here that puts them 3.1 ms early (measured -3.08..-3.10 ms;
+/// dn2d's own tests allow an estimate 5 ms).
+#[test]
+fn the_box_s_clicks_are_heard_where_the_ring_has_them_and_off_only_by_dn2d_s_estimate() {
+    let (b, grid) = Bench::steady();
+    let ring_ms = grid * 60.0 / BPM * 1000.0;
+    let last: Vec<f64> = b.heard.iter().rev().take(8).copied().collect();
+    assert!(last.len() == 8, "{:?}", b.heard);
+    let off_ms: Vec<f64> = last
+        .iter()
+        .map(|beat| (beat - beat.round()) * 60.0 / BPM * 1000.0)
+        .collect();
+    println!("in the ring {ring_ms:+.3} ms, heard {off_ms:?} ms off the beat");
+    assert!(
+        off_ms.iter().all(|o| (o - ring_ms).abs() < 0.1),
+        "Fades' share: {ring_ms} vs {off_ms:?}"
+    );
+    assert!(
+        off_ms.iter().all(|o| o.abs() < 5.0),
+        "within an estimate's 5 ms: {off_ms:?}"
+    );
 }
