@@ -3,7 +3,7 @@
 //! app (not on iOS, which has no way to reach the box's loader).
 
 use eframe::egui::Ui;
-use fades_control::tunnel::firmware::{self, BUNDLED_VERSION, Offer};
+use fades_control::tunnel::firmware::{self, Offer};
 
 use crate::bridge_box::{self, Install};
 use crate::i18n::tr;
@@ -35,7 +35,7 @@ fn install_button(ui: &mut Ui) {
     let label = format!(
         "{} {}",
         tr("Install Firmware"),
-        bridge_box::version_text(BUNDLED_VERSION)
+        bridge_box::version_text(firmware::BUNDLED_VERSION)
     );
     let pressed = ui
         .add(crate::toolkit::Button::new(&label))

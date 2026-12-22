@@ -715,12 +715,17 @@ impl Runtime {
     /// commands for the engine are returned. `output`: the sound card's
     /// rate and usual block.
     pub fn poll(&mut self, output: Option<(u32, u32)>) -> Vec<Command> {
-        let mut out = Vec::new();
         #[cfg(any(target_os = "macos", windows))]
-        self.poll_boxes(output, &mut out);
+        {
+            let mut out = Vec::new();
+            self.poll_boxes(output, &mut out);
+            out
+        }
         #[cfg(not(any(target_os = "macos", windows)))]
-        let _ = output;
-        out
+        {
+            let _ = output;
+            Vec::new()
+        }
     }
 
     /// Makes deck `d` an Overbridge deck, or a track deck again. A new
