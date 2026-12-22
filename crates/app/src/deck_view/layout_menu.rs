@@ -450,7 +450,7 @@ fn entry_icon(entry: Entry) -> Icon {
         Entry::DeckType(DeckType::Sample) => Icon::Pads,
         Entry::DeckType(DeckType::LiveInput) => Icon::Mic,
         Entry::DeckType(DeckType::Timecode) => Icon::Turntable,
-        Entry::DeckType(DeckType::Overbridge) => Icon::Sequencer,
+        Entry::DeckType(DeckType::Overbridge) => Icon::Elektron,
         Entry::DeckCount => Icon::FourDecks,
         Entry::OpenInLibrary => Icon::Folder,
     }

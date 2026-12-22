@@ -67,7 +67,7 @@ impl Browser {
         page::header(ui, listed.as_deref().unwrap_or("Overbridge"), "", |_| {});
         page::content(ui, |ui| {
             if rows.is_empty() {
-                page::empty(ui, Icon::Sequencer, "No snapshots yet", None);
+                page::empty(ui, Icon::Elektron, "No snapshots yet", None);
             } else {
                 self.snapshots_table(ui, &rows);
             }

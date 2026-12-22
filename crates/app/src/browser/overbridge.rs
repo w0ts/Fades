@@ -160,7 +160,7 @@ impl Browser {
         if !self.overbridge_shown() {
             return;
         }
-        let (open, caption) = self.caption_row(ui, "overbridge", Icon::Sequencer, "OVERBRIDGE");
+        let (open, caption) = self.caption_row(ui, "overbridge", Icon::Elektron, "OVERBRIDGE");
         if caption.clicked() {
             // Its name lists every snapshot; the section stays open (its
             // arrow alone closes it).

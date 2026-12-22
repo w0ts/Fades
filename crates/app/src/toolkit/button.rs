@@ -25,6 +25,8 @@ pub const TEXT_SIZE: f32 = 11.5;
 pub(crate) const PADDING: f32 = 8.0;
 /// How much a half-lit button's colour is dimmed.
 const HALF: f32 = 0.55;
+/// The square the Elektron mark is drawn in, as an icon.
+const ELEKTRON_SIDE: f32 = 16.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lit {
@@ -221,6 +223,8 @@ pub enum Icon {
     Sparkle,
     /// A box with a row of steps under a display line: a step sequencer.
     Sequencer,
+    /// The Elektron mark: an Overbridge box (the User, 2026-12-22).
+    Elektron,
     /// The icon of a deck's pad mode.
     Pad(PadIcon),
 }
@@ -665,6 +669,10 @@ pub fn paint_icon(painter: &Painter, c: Pos2, icon: Icon, ink: Color32) {
         Icon::Calendar => pane_icons::calendar(painter, c, ink),
         Icon::Sparkle => pane_icons::sparkle(painter, c, ink),
         Icon::Sequencer => pane_icons::sequencer(painter, c, ink),
+        Icon::Elektron => {
+            let rect = eframe::egui::Rect::from_center_size(c, vec2(ELEKTRON_SIDE, ELEKTRON_SIDE));
+            crate::covers::mark::paint(painter, rect, ink);
+        }
         Icon::Pad(icon) => pad_icons::paint(painter, c, icon, ink),
     }
 }

@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use eframe::egui::{self, Color32, ColorImage, Rect, TextureHandle};
 use fades_library::TrackRow;
 
-mod mark;
+pub(crate) mod mark;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Source {
