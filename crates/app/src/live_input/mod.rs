@@ -230,6 +230,8 @@ pub struct LiveView {
     pub(crate) texture: Texture,
     /// The loop view's second part (the pass before) draws its own.
     pub(crate) loop_texture: Texture,
+    /// The box plays (its PLAY): the loop's playhead shows only then.
+    pub box_playing: bool,
 }
 
 /// An Overbridge deck's stems as read from the engine's taps this frame,
@@ -320,6 +322,7 @@ impl LiveView {
             stem_reads: None,
             texture: Texture::default(),
             loop_texture: Texture::default(),
+            box_playing: false,
         }
     }
 
@@ -525,6 +528,9 @@ impl App {
             if deck.dn2.look.is_some() && !deck.live {
                 let saved = &mut self.settings.live_input.boxes[d];
                 feed_box_view(deck, (d, saved), rate, &mut self.engine);
+                if let Some(view) = deck.live_view.as_deref_mut() {
+                    view.box_playing = self.dn2.playing[d];
+                }
                 continue;
             }
             if !deck.live {

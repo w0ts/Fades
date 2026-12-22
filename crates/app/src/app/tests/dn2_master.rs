@@ -365,3 +365,22 @@ fn sync_pressed_on_a_controller_resyncs_a_playing_box_master_or_not_and_does_not
     assert_eq!(told.runs(), [0], "stopped: nothing starts");
     assert!(h.app.engine_state().sync.synced[1], "SYNC stays on");
 }
+
+/// The loop's red playhead shows only while the box plays (the User,
+/// 2026-12-22): the box's view is told each frame.
+#[test]
+fn the_loop_s_playhead_knows_whether_the_box_plays() {
+    let mut h = decks("overbridge-loop-playhead");
+    frames(&mut h, 2);
+    let playing = |h: &Harness| {
+        h.app.decks[1]
+            .live_view
+            .as_deref()
+            .expect("the box's view")
+            .box_playing
+    };
+    assert_eq!(playing(&h), h.app.dn2.playing[1]);
+    h.app.dn2.playing[1] = !h.app.dn2.playing[1];
+    h.frame();
+    assert_eq!(playing(&h), h.app.dn2.playing[1], "follows it");
+}

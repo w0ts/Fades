@@ -190,7 +190,7 @@ impl DeckView {
 
     /// The loop view in `rect`: left of the playhead this pass from the
     /// loop's first bar line, right of it the pass before, the beats and
-    /// bars as lines that stand still, the playhead in red.
+    /// bars as lines that stand still, the playhead in red while the box plays.
     fn paint_loop(
         &self,
         ui: &Ui,
@@ -228,7 +228,10 @@ impl DeckView {
             let at = rect.left() + rect.width() * (f64::from(beat) / beats) as f32;
             waveform::marker(painter, rect, at, color, width);
         }
-        waveform::marker(painter, rect, x, t.danger, 2.0);
+        // The playhead only while the box plays (the User, 2026-12-22).
+        if self.live_view.as_deref().is_some_and(|v| v.box_playing) {
+            waveform::marker(painter, rect, x, t.danger, 2.0);
+        }
     }
 
     /// The loop's length on this deck, in bars.
