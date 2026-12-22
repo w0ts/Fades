@@ -1068,6 +1068,16 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Whether something on screen moves on its own, so frames come at the
+    /// screen's refresh: a deck plays or loads, or a box plays on an
+    /// Overbridge deck (its engine deck is not "playing", but its recorded
+    /// waveform scrolls as the box plays).
+    pub(crate) fn something_moves(&self, state: &EngineState) -> bool {
+        state.decks.iter().any(|d| d.playing)
+            || self.dn2.playing.iter().any(|p| *p)
+            || self.decks.iter().any(DeckView::is_busy)
+    }
+
     /// What the log's memory line says about the decks and the background work.
     fn publish_memory_counters(&self) {
         let mut counters = self.browser.work_counters();
@@ -1400,8 +1410,7 @@ impl App {
         self.flush_with_controls();
         escape::end(&ctx);
 
-        let busy =
-            state.decks.iter().any(|d| d.playing) || self.decks.iter().any(DeckView::is_busy);
+        let busy = self.something_moves(&state);
         repaint::pace(repaint::Activity {
             moving: busy,
             separating: self.separating(),

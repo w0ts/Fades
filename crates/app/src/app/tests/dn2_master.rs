@@ -117,6 +117,31 @@ fn frames(h: &mut Harness, n: usize) {
     }
 }
 
+/// The box playing alone, master with the track deck stopped: its
+/// recorded waveform scrolls, so the screen draws at its refresh, not at
+/// the idle pace of ten frames a second (the User, 2026-12-22: "the
+/// waveform is not smooth when the overbridge deck is master").
+#[test]
+fn a_box_playing_alone_keeps_the_screen_drawing_at_its_refresh() {
+    let mut h = decks("overbridge-alone-moves");
+    h.app
+        .outbox
+        .push(Command::Sync(SyncCommand::SetMaster(Some(1))));
+    frames(&mut h, 10);
+    let state = h.app.engine_state();
+    assert!(h.app.dn2.playing[1], "the box plays");
+    assert!(
+        !state.decks.iter().any(|d| d.playing),
+        "no engine deck says it plays"
+    );
+    assert!(h.app.something_moves(&state), "the box's waveform moves");
+    h.app.outbox.push(Command::Deck(1, DeckCommand::TogglePlay));
+    frames(&mut h, 10);
+    let state = h.app.engine_state();
+    assert!(!h.app.dn2.playing[1], "the box stopped");
+    assert!(!h.app.something_moves(&state), "nothing moves");
+}
+
 #[test]
 fn an_overbridge_deck_leads_at_its_fader_s_tempo_and_a_track_deck_follows() {
     let mut h = decks("overbridge-master");
