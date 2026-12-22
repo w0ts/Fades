@@ -307,7 +307,7 @@ fn the_box_s_settings_become_dn2d_s_stream() {
     assert!((stream_options(24, 900.0).jitter_ms - 500.0).abs() < 1e-9);
     assert!(stream_options(24, f32::NAN).checked().is_ok());
     let cfg = host_config(stream_options(12, 8.0));
-    assert_eq!(cfg.sync, dn2d::follow::Allow::Song);
+    assert_eq!(cfg.sync, host_sync(dn2d::follow::Allow::current()));
     assert_eq!(cfg.idle_exit, None, "Fades decides when it stops");
     assert_eq!(cfg.stream.transfer_blocks, 12);
 }
@@ -336,4 +336,12 @@ fn what_dn2d_says_the_box_is_names_it_only_when_it_is_not_the_model() {
         super::own_name(" Digitone II mots ", "Digitone II").as_deref(),
         Some("Digitone II mots")
     );
+}
+
+#[test]
+fn fades_syncs_the_song_and_adds_the_pulse_only_when_wishes_switch_asks() {
+    use dn2d::follow::Allow;
+    assert_eq!(host_sync(Allow::Song), Allow::Song);
+    assert_eq!(host_sync(Allow::Off), Allow::Song, "never switched off");
+    assert_eq!(host_sync(Allow::SongAndPulse), Allow::SongAndPulse);
 }

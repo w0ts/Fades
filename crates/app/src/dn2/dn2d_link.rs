@@ -61,15 +61,28 @@ pub fn stream_options(blocks: usize, safety_ms: f32) -> StreamOptions {
 /// The settings Fades' own dn2d runs with: the usual place (so the Wishes
 /// app finds it, and is told Fades holds the DN2), never exiting by
 /// itself, `stream`, the master clock's tempo, phase, start and stop sent
-/// to the DN2, and its recall as the deck's snapshots need it
+/// to the DN2 (`host_sync`), and its recall as the deck's snapshots need it
 /// (`recall_dn2d::recall_allow`).
 pub fn host_config(stream: StreamOptions) -> Config {
     let usual = embedded::host_config();
     Config {
         stream,
-        sync: dn2d::follow::Allow::Song,
+        sync: host_sync(dn2d::follow::Allow::current()),
         recall: super::recall_dn2d::recall_allow(usual.recall),
         ..usual
+    }
+}
+
+/// How Fades' dn2d syncs the DN2, given Wishes' own switch (`asked`:
+/// `$DN2_SYNC` or Wishes' `sync` file): the song always, and the pulse that
+/// measures the round trip only when the switch asks for it. Fades never
+/// switches its sync off.
+pub fn host_sync(asked: dn2d::follow::Allow) -> dn2d::follow::Allow {
+    use dn2d::follow::Allow;
+    if asked == Allow::SongAndPulse {
+        Allow::SongAndPulse
+    } else {
+        Allow::Song
     }
 }
 
