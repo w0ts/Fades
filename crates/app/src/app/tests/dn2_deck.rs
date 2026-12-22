@@ -413,6 +413,62 @@ fn the_box_s_recorded_waveform_takes_the_deck_s_strip_above_the_decks() {
     }
 }
 
+/// The box's sound comes in audio blocks the frames find one, two or
+/// three at a time: the strip's playhead moves on evenly all the same.
+#[test]
+fn the_box_s_strip_scrolls_evenly_while_its_sound_comes_in_uneven_blocks() {
+    use std::time::{Duration, Instant};
+    let mut h = plugged("dn2-strip-even");
+    let state = h.app.engine_state();
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
+    super::layout::set_row_at(&mut h, 0, crate::deck_view::WaveAbove::Big);
+    let deck = Dn2Deck::new(Box::new(Tone { pos: 0 }), None, 44_100.0, 512, 4096, 1);
+    h.app.outbox.push(Command::Dn2(0, Some(Box::new(deck))));
+    h.frame();
+    h.app.feed_live_views();
+    let hz = 60.0;
+    let start = Instant::now();
+    let mut out = vec![0.0; 2 * 320];
+    let mut rendered = 0usize;
+    let (mut newest, mut drawn) = (Vec::new(), Vec::new());
+    let mut last: Option<(f64, f64)> = None;
+    for frame in 0..150usize {
+        let t = frame as f64 / hz;
+        // Blocks of 320 frames due by now, late by up to two blocks.
+        let due = ((t * 44_100.0) / 320.0) as usize;
+        let late = [0, 2, 1, 0, 2, 0, 1][frame % 7];
+        while rendered + late < due {
+            h.renderer.render(&mut out, 2, None);
+            rendered += 1;
+        }
+        h.app.feed_live_views();
+        let state = h.app.engine_state();
+        let view = &mut h.app.decks[0];
+        view.follow_playhead(&state.decks[0], start + Duration::from_secs_f64(t));
+        let recording = view.live_view.as_deref().and_then(|v| v.recording());
+        let end = recording.expect("recorded").end_s();
+        let at = view.scrolled(&state.decks[0]).position_s;
+        assert!(at <= end, "frame {frame}: drawn {at} past {end}");
+        if let Some((e, a)) = last
+            && t > 0.5
+        {
+            newest.push((end - e) * hz);
+            drawn.push((at - a) * hz);
+        }
+        last = Some((end, at));
+    }
+    let worst = |m: &[f64]| m.iter().map(|x| (x - 1.0).abs()).fold(0.0, f64::max);
+    eprintln!(
+        "strip move off even, worst: newest {:.0} %, drawn {:.1} %",
+        100.0 * worst(&newest),
+        100.0 * worst(&drawn)
+    );
+    assert!(worst(&newest) > 0.3, "the blocks are uneven: {newest:?}");
+    assert!(worst(&drawn) < 0.04, "{drawn:?}");
+    h.ui_frame();
+    assert!(h.app.decks[0].strip_rect().is_some(), "drawn");
+}
+
 /// A DN2 whose first track plays a tone, the others silent: as routed,
 /// the first group carries it.
 struct FirstTrack {

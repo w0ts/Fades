@@ -46,6 +46,11 @@ pub(crate) fn speed(state: &DeckState) -> f64 {
 /// engine reports `reported_s`, and the deck moves at `speed` track
 /// seconds per second.
 pub(crate) fn next_position(shown_s: f64, reported_s: f64, speed: f64, dt_s: f64) -> f64 {
+    leaning(shown_s, reported_s, (speed, dt_s), TAU_S)
+}
+
+/// `next_position`, leaning onto the report in `tau_s` seconds.
+fn leaning(shown_s: f64, reported_s: f64, (speed, dt_s): (f64, f64), tau_s: f64) -> f64 {
     if speed == 0.0 || !(0.0..=MAX_FRAME_S).contains(&dt_s) || !shown_s.is_finite() {
         return reported_s;
     }
@@ -54,7 +59,7 @@ pub(crate) fn next_position(shown_s: f64, reported_s: f64, speed: f64, dt_s: f64
     if error.abs() > SNAP_S * speed.abs().max(1.0) {
         return reported_s;
     }
-    let gain = 1.0 - (-dt_s / TAU_S).exp();
+    let gain = 1.0 - (-dt_s / tau_s).exp();
     let next = predicted + error * gain;
     let lead = reported_s + speed * MAX_LEAD_S;
     // Never back against the play, never far past the engine.
@@ -118,6 +123,51 @@ impl ScrollClock {
             .filter(|d| d.reported_s.to_bits() == state.position_s.to_bits())
             .filter(|d| d.key == jump_key(state))
             .map_or(state.position_s, |d| d.shown_s)
+    }
+}
+
+/// How far behind the newest recorded sound a recording's playhead is
+/// drawn (seconds): more than the sound the frames take in at once (a few
+/// audio blocks, a bin), so there is always sound under it and it never
+/// waits for the next. As far as the drawn playhead may go past the
+/// report, so at most to the newest sound.
+const RECORDED_LAG_S: f64 = MAX_LEAD_S;
+/// How quickly a recording's playhead leans onto its sound (seconds):
+/// longer than a track deck's, as the sound comes at one pace only (no
+/// sync correction, no nudge to catch up with), so the pieces it comes in
+/// smooth out further.
+const RECORDED_TAU_S: f64 = 0.5;
+
+/// The playhead of a recording made as it plays (a live input's, an
+/// Overbridge deck's), moved on once per frame. The sound comes in pieces
+/// (the audio blocks a frame finds, a bin at a time): drawn at its newest,
+/// the waveform jerks by one, two or three of them from frame to frame.
+/// Here the playhead goes on at the sound's own pace, a little behind the
+/// newest sound, leaning onto it as a track deck's does onto the engine.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct RecordingClock {
+    /// When the last frame drew, and where.
+    last: Option<(Instant, f64)>,
+}
+
+impl RecordingClock {
+    /// The frame at `now` draws a recording whose newest sound ends at
+    /// `end_s`. A recording started again (an earlier end) shows at once.
+    pub(crate) fn follow(&mut self, end_s: f64, now: Instant) {
+        let behind = end_s - RECORDED_LAG_S;
+        let shown_s = self.last.map_or(behind, |(at, shown_s)| {
+            let dt_s = now.saturating_duration_since(at).as_secs_f64();
+            leaning(shown_s, behind, (1.0, dt_s), RECORDED_TAU_S)
+        });
+        self.last = Some((now, shown_s));
+    }
+
+    /// Where to draw the playhead of a recording ending at `end_s`: never
+    /// past its newest sound.
+    pub(crate) fn position(&self, end_s: f64) -> f64 {
+        self.last
+            .map_or(end_s - RECORDED_LAG_S, |(_, shown_s)| shown_s)
+            .min(end_s)
     }
 }
 
@@ -269,5 +319,108 @@ mod tests {
         clock.follow(&state, start);
         let later = playing(10.0116);
         assert_eq!(clock.position(&later), 10.0116);
+    }
+
+    /// Audio blocks of 320 frames at 44.1 kHz, each block's arrival (s)
+    /// over `seconds`: `paired`, two at once every other block (a wireless
+    /// output's way); otherwise each one up to half a block early or late.
+    fn arrivals(seconds: f64, paired: bool) -> Vec<f64> {
+        let block = UNEVEN_BLOCK as f64 / 44_100.0;
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut jitter = move || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+        };
+        (0..(seconds / block) as usize)
+            .map(|k| {
+                if paired {
+                    (k | 1) as f64 * block
+                } else {
+                    (k as f64 + 0.5 + jitter()) * block
+                }
+            })
+            .collect()
+    }
+
+    const UNEVEN_BLOCK: usize = 320;
+
+    /// Each 60 Hz frame's move (after half a second to settle), as a share
+    /// of an even move, for a recording drawn at its newest sound
+    /// (`newest`), the same drawn by its clock (`drawn`) and a track deck
+    /// drawn by its own (`track`), the blocks arriving at `blocks`.
+    fn uneven_moves(blocks: &[f64]) -> [Vec<f64>; 3] {
+        let rate = 44_100;
+        let hz = 60.0;
+        let start = Instant::now();
+        let block = vec![0.25f32; 2 * UNEVEN_BLOCK];
+        let mut live = crate::waveform::live::LivePeaks::new(rate);
+        let (mut recorded, mut track) = (RecordingClock::default(), ScrollClock::default());
+        let mut came = 0;
+        let mut last: Option<[f64; 3]> = None;
+        let mut moves: [Vec<f64>; 3] = Default::default();
+        for frame in 0..(2.5 * hz) as usize {
+            let t = frame as f64 / hz;
+            while blocks.get(came).is_some_and(|&at| at <= t) {
+                live.feed(&block);
+                came += 1;
+            }
+            let now = start + Duration::from_secs_f64(t);
+            let end = live.end_s();
+            recorded.follow(end, now);
+            let drawn = recorded.position(end);
+            assert!(drawn <= end && end - drawn < 0.1, "{t}: {drawn} of {end}");
+            let state = playing(10.0 + (came * UNEVEN_BLOCK) as f64 / f64::from(rate));
+            track.follow(&state, now);
+            let at = [end, drawn, track.position(&state)];
+            if let Some(before) = last
+                && t > 0.5
+            {
+                for k in 0..3 {
+                    moves[k].push((at[k] - before[k]) * hz);
+                }
+            }
+            last = Some(at);
+        }
+        moves
+    }
+
+    fn worst(moves: &[f64]) -> f64 {
+        moves.iter().map(|m| (m - 1.0).abs()).fold(0.0, f64::max)
+    }
+
+    /// Measured (the User, 2026-12-22: "very not smooth"): drawn at its
+    /// newest sound, a recording moves by one to four bins a frame; drawn
+    /// by its clock, evenly, as a track deck under the same blocks.
+    #[test]
+    fn a_recording_scrolls_evenly_whatever_the_blocks_it_comes_in() {
+        for paired in [false, true] {
+            let [newest, drawn, track] = uneven_moves(&arrivals(3.0, paired));
+            eprintln!(
+                "paired {paired}: per-frame move off even, worst: newest {:.0} %, drawn {:.1} %, track {:.1} %",
+                100.0 * worst(&newest),
+                100.0 * worst(&drawn),
+                100.0 * worst(&track),
+            );
+            assert!(worst(&newest) > 0.3, "the steps it had");
+            assert!(worst(&drawn) < 0.04, "{drawn:?}");
+            // A track deck's leans quicker (to catch a sync correction):
+            // within a fifteenth, as between even blocks.
+            assert!(worst(&track) < 1.0 / 15.0, "{track:?}");
+        }
+    }
+
+    #[test]
+    fn a_recording_started_again_shows_its_new_end_at_once() {
+        let start = Instant::now();
+        let mut clock = RecordingClock::default();
+        assert!((clock.position(1.0) - (1.0 - RECORDED_LAG_S)).abs() < 1e-12);
+        clock.follow(5.0, start);
+        clock.follow(5.01, start + Duration::from_millis(10));
+        let fresh = 0.02;
+        clock.follow(fresh, start + Duration::from_millis(20));
+        assert!(clock.position(fresh) <= fresh);
+        assert!((clock.position(fresh) - (fresh - RECORDED_LAG_S)).abs() < 1e-12);
     }
 }

@@ -2700,6 +2700,9 @@ impl DeckView {
     /// waveforms' playhead moves on (once per frame).
     pub fn follow_playhead(&mut self, state: &DeckState, now: std::time::Instant) {
         self.scroll.follow(state, now);
+        if let Some(view) = self.live_view.as_deref_mut() {
+            view.follow_recording(now);
+        }
     }
 
     /// The frame at `now` scales the zoomed waveforms against the master
@@ -2718,11 +2721,15 @@ impl DeckView {
 
     /// `state` with the playhead where the scrolling waveforms draw it
     /// this frame.
-    /// A live input's or an Overbridge deck's: at the end of its
-    /// recording, what comes in now.
-    fn scrolled(&self, state: &DeckState) -> DeckState {
-        let position_s = match self.recording() {
-            Some(recording) if !state.loaded => recording.end_s(),
+    /// A live input's or an Overbridge deck's: near the end of its
+    /// recording, what comes in now, moving evenly.
+    pub(crate) fn scrolled(&self, state: &DeckState) -> DeckState {
+        let head = self
+            .live_view
+            .as_deref()
+            .and_then(crate::live_input::LiveView::recorded_head);
+        let position_s = match head {
+            Some(head) if !state.loaded => head,
             _ => self.scroll.position(state),
         };
         DeckState {

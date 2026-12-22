@@ -197,6 +197,9 @@ pub struct LiveView {
     /// waveform, recorded as it plays: the scrolling waveform of the panel
     /// and of the strip above the decks.
     recording: Option<crate::waveform::live::LivePeaks>,
+    /// Where the scrolling waveforms draw the recording's newest end,
+    /// moving evenly between the pieces the sound comes in.
+    recorded: crate::scroll_clock::RecordingClock,
     /// The box's stems this frame, read before its sound and fed with it
     /// frame for frame (`feed`); room for a whole tap made once.
     stem_reads: Option<Box<StemReads>>,
@@ -285,6 +288,7 @@ impl LiveView {
             drawn: None,
             from_box: false,
             recording: Some(crate::waveform::live::LivePeaks::new(sample_rate.max(1))),
+            recorded: crate::scroll_clock::RecordingClock::default(),
             stem_reads: None,
             texture: Texture::default(),
         }
@@ -302,6 +306,20 @@ impl LiveView {
     /// waveform.
     pub fn recording(&self) -> Option<&crate::waveform::live::LivePeaks> {
         self.recording.as_ref()
+    }
+
+    /// The frame at `now` draws the recording: its drawn end moves on.
+    pub fn follow_recording(&mut self, now: std::time::Instant) {
+        if let Some(recording) = &self.recording {
+            self.recorded.follow(recording.end_s(), now);
+        }
+    }
+
+    /// Where the scrolling waveforms draw the recording's newest end this
+    /// frame (seconds from its start), when there is one.
+    pub fn recorded_head(&self) -> Option<f64> {
+        let recording = self.recording.as_ref()?;
+        Some(self.recorded.position(recording.end_s()))
     }
 
     /// Records the box's stems with its sound (a box whose track groups

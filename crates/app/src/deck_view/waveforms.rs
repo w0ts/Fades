@@ -150,8 +150,10 @@ impl DeckView {
             .live_view
             .as_deref_mut()
             .and_then(|v| v.texture.0.take());
-        if let Some(recording) = self.live_view.as_deref().and_then(|v| v.recording()) {
-            let end = recording.end_s();
+        let live = self.live_view.as_deref();
+        if let Some((recording, end)) =
+            live.and_then(|v| Some((v.recording()?, v.recorded_head()?)))
+        {
             let window = (end - span, end);
             // Nothing in it is dimmed as played: all of it is.
             let shown = (recording.peaks(), window.0);
