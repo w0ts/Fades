@@ -30,6 +30,7 @@ pub mod editor_rules;
 pub mod firmware;
 #[cfg(all(test, target_os = "macos"))]
 mod follow_bench_tests;
+pub mod line;
 pub mod master;
 #[cfg(any(target_os = "macos", windows))]
 mod name_ask;
@@ -381,6 +382,9 @@ pub struct Runtime {
     /// Never looks at USB or the MIDI ports nor starts a session: the tests' app,
     /// which must not touch a DN2 that is plugged in.
     detached: bool,
+    /// The tests' stand-ins for the decks' DN2 MIDI ports.
+    #[cfg(test)]
+    test_lines: [Option<std::sync::Arc<dyn line::Dn2Line>>; DECKS],
 }
 
 impl Runtime {
@@ -439,6 +443,33 @@ impl Runtime {
     /// device is kept).
     pub fn sounding(&self) -> bool {
         (0..DECKS).any(|d| self.decks[d] && self.playing[d] && self.links[d] == Link::Playing)
+    }
+
+    /// The first deck whose box runs Wishes, and its DN2's MIDI port.
+    pub fn wishes_line(&self) -> Option<(usize, std::sync::Arc<dyn line::Dn2Line>)> {
+        (0..DECKS)
+            .filter(|&d| self.decks[d] && self.wishes[d])
+            .find_map(|d| self.line(d).map(|l| (d, l)))
+    }
+
+    fn line(&self, d: usize) -> Option<std::sync::Arc<dyn line::Dn2Line>> {
+        #[cfg(test)]
+        if let Some(l) = &self.test_lines[d] {
+            return Some(std::sync::Arc::clone(l));
+        }
+        #[cfg(any(target_os = "macos", windows))]
+        if let Some(session) = &self.sessions[d] {
+            return Some(session.line());
+        }
+        let _ = d;
+        None
+    }
+
+    /// The tests' DN2 on deck `d`: its box runs Wishes, `line` is its port.
+    #[cfg(test)]
+    pub fn test_wishes_line(&mut self, d: usize, line: Option<std::sync::Arc<dyn line::Dn2Line>>) {
+        self.wishes[d] = line.is_some();
+        self.test_lines[d] = line;
     }
 
     /// A box is plugged in.

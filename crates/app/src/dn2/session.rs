@@ -21,7 +21,7 @@ use fades_engine::dn2_deck::Dn2Deck;
 use fades_engine::dn2_watch::Dn2Watch;
 
 use super::dn2d_link::{self, Busy, Dn2dLink, StartError};
-use super::port::KeeperPort;
+use super::port::{KeeperPort, LiveTap};
 use super::watch_log::{Seen, WatchLog};
 use super::{Link, Path, path_for};
 use crate::i18n::tr;
@@ -66,6 +66,8 @@ pub struct Session {
     stop: Arc<AtomicBool>,
     asks: Sender<Ask>,
     events: Receiver<Event>,
+    /// The DN2's MIDI port, for the rest of Fades.
+    tap: Arc<LiveTap>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -90,17 +92,25 @@ impl Session {
         let (ask_tx, ask_rx) = channel();
         let (event_tx, event_rx) = channel();
         let stopping = Arc::clone(&stop);
+        let tap = Arc::new(LiveTap::default());
+        let shared = Arc::clone(&tap);
         let thread = std::thread::Builder::new()
             .name("dn2-session".into())
-            .spawn(move || Worker::new(chosen, ask_rx, event_tx).run(&stopping))
+            .spawn(move || Worker::new(chosen, ask_rx, event_tx, shared).run(&stopping))
             .map_err(|e| log::warn!("Overbridge session: {e}"))
             .ok();
         Self {
             stop,
             asks: ask_tx,
             events: event_rx,
+            tap,
             thread,
         }
+    }
+
+    /// The DN2's MIDI port as the rest of Fades shares it.
+    pub fn line(&self) -> Arc<LiveTap> {
+        Arc::clone(&self.tap)
     }
 
     /// The output changed (or is first known): a deck for it.
@@ -227,9 +237,14 @@ fn reopens(current: Option<usize>, asked: usize) -> bool {
 }
 
 impl Worker {
-    fn new(chosen: Option<BoxId>, asks: Receiver<Ask>, events: Sender<Event>) -> Self {
+    fn new(
+        chosen: Option<BoxId>,
+        asks: Receiver<Ask>,
+        events: Sender<Event>,
+        tap: Arc<LiveTap>,
+    ) -> Self {
         let keeper = if chosen.as_ref().is_none_or(BoxId::is_digitone_ii) {
-            KeeperPort::new()
+            KeeperPort::new(tap)
         } else {
             KeeperPort::without_port()
         };

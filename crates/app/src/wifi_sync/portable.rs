@@ -253,6 +253,7 @@ pub(crate) const NEVER: &[&str] = &[
     "strip_zoom_s",
     "date_lists",
     "live_input",
+    "launchpad",
     "timecode",
     // The Diagnose recorder is switched on to study one device's audio.
     "diagnose",

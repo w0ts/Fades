@@ -81,6 +81,7 @@ mod key_shift;
 mod key_view;
 mod keys;
 mod kits;
+mod launchpad;
 mod layout_plan;
 mod layouts;
 mod learn_mode;
@@ -551,6 +552,8 @@ struct App {
     timecode: timecode::Runtime,
     /// The DN2 decks at run time.
     dn2: dn2::Runtime,
+    /// A Launchpad driving the Wishes box on an Overbridge deck.
+    launchpads: launchpad::Launchpads,
     /// The Digitone II deck's editor.
     #[cfg(any(target_os = "macos", windows))]
     dn2_editor: dn2::editor::Editor,
@@ -619,6 +622,7 @@ impl App {
         app.setup = setup::Setup::at_launch(first_run);
         app.music_folder.import_waits = import_waits;
         app.resume_move();
+        app.launchpads.load_prefs(&app.settings.launchpad);
         if first_run && let Err(e) = app.settings.save() {
             toast::error(format!("Cannot save the settings: {e}"));
         }
@@ -639,6 +643,7 @@ impl App {
         app.bridge_offer = app::BridgeOffer::detached();
         // A DN2 on the test machine is never touched.
         app.dn2 = dn2::Runtime::detached(false);
+        app.launchpads = launchpad::Launchpads::detached();
         // Nor does its editor: it draws a saved kit.
         #[cfg(any(target_os = "macos", windows))]
         {
@@ -846,6 +851,7 @@ impl App {
             live_key: live_key::Follower::default(),
             timecode: timecode::Runtime::new(),
             dn2: dn2::Runtime::default(),
+            launchpads: launchpad::Launchpads::default(),
             #[cfg(any(target_os = "macos", windows))]
             dn2_editor: dn2::editor::Editor::default(),
             bar_widths: app::bar_rows::Widths::default(),

@@ -20,6 +20,7 @@ use wishmidi::usbmode::{CMD_USB_MODE, REPLY_TIMEOUT, UsbModeRequest};
 use wishmidi::{KeeperConfig, KeeperState, UsbModeKeeper};
 
 use super::firmware::{self, Detect, Firmware};
+use super::line::{Dn2Line, Listener};
 use super::name_ask::NameAsk;
 use super::{OWN_USB, is_dn2_port, offered_boxes, plays_here};
 use crate::i18n::tr;
@@ -81,13 +82,72 @@ impl Watch {
     }
 }
 
-/// The open connections to the DN2's port, both ways.
-struct Open {
-    out: MidiOutputConnection,
-    _input: MidiInputConnection<Sender<Vec<u8>>>,
+/// The DN2's port as the rest of Fades shares it (`Dn2Line`): its output,
+/// once open, and who else listens to what the DN2 sends.
+#[derive(Default)]
+pub struct LiveTap {
+    out: Mutex<Option<MidiOutputConnection>>,
+    listener: Mutex<Option<Listener>>,
 }
 
-fn open(answers: &Sender<Vec<u8>>) -> Option<Open> {
+impl std::fmt::Debug for LiveTap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveTap")
+            .field("open", &self.is_open())
+            .finish_non_exhaustive()
+    }
+}
+
+impl LiveTap {
+    fn set_out(&self, out: Option<MidiOutputConnection>) {
+        *self.out.lock().unwrap_or_else(PoisonError::into_inner) = out;
+    }
+
+    /// A message from the DN2, to whoever listens.
+    fn forward(&self, message: &[u8]) {
+        if !super::line::heard(message) {
+            return;
+        }
+        if let Some(to) = self
+            .listener
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            to(message);
+        }
+    }
+}
+
+impl Dn2Line for LiveTap {
+    fn send(&self, bytes: &[u8]) -> bool {
+        let mut out = self.out.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(out) = out.as_mut() else {
+            return false;
+        };
+        out.send(bytes)
+            .map_err(|e| log::warn!("DN2 port: {e}"))
+            .is_ok()
+    }
+
+    fn listen(&self, to: Option<Listener>) {
+        *self.listener.lock().unwrap_or_else(PoisonError::into_inner) = to;
+    }
+
+    fn is_open(&self) -> bool {
+        self.out
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+}
+
+/// The open input from the DN2's port (its output is the tap's).
+struct Open {
+    _input: MidiInputConnection<(Sender<Vec<u8>>, Arc<LiveTap>)>,
+}
+
+fn open(answers: &Sender<Vec<u8>>, tap: &Arc<LiveTap>) -> Option<Open> {
     let out = MidiOutput::new(CLIENT).ok()?;
     let out_port = out
         .ports()
@@ -103,16 +163,18 @@ fn open(answers: &Sender<Vec<u8>>) -> Option<Open> {
         .connect(
             &in_port,
             "dn2-answers",
-            |_, message, tx| {
+            |_, message, (tx, tap)| {
                 if message.first() == Some(&0xF0) && tx.send(message.to_vec()).is_err() {
                     log::debug!("DN2 answer after the keeper ended");
                 }
+                tap.forward(message);
             },
-            answers.clone(),
+            (answers.clone(), Arc::clone(tap)),
         )
         .ok()?;
     let out = out.connect(&out_port, "dn2-requests").ok()?;
-    Some(Open { out, _input: input })
+    tap.set_out(Some(out));
+    Some(Open { _input: input })
 }
 
 /// The box's port: first `firmware::Detect` asks whether it runs Wishes; only then
@@ -135,6 +197,8 @@ pub struct KeeperPort {
     /// Set while the DN2 confirms its cue pair carries the cued track.
     cue_pair: Arc<AtomicBool>,
     open: Option<Open>,
+    /// The port's output, shared with the rest of Fades.
+    tap: Arc<LiveTap>,
     tx: Sender<Vec<u8>>,
     rx: Receiver<Vec<u8>>,
     sent_at: Option<Instant>,
@@ -152,16 +216,16 @@ impl std::fmt::Debug for KeeperPort {
 
 impl KeeperPort {
     /// For a Digitone II, which may run Wishes.
-    pub fn new() -> Self {
-        Self::with_port(true)
+    pub fn new(tap: Arc<LiveTap>) -> Self {
+        Self::with_port(true, tap)
     }
 
     /// For another box: nothing is sent to it, it is ready at once.
     pub fn without_port() -> Self {
-        Self::with_port(false)
+        Self::with_port(false, Arc::default())
     }
 
-    fn with_port(port: bool) -> Self {
+    fn with_port(port: bool, tap: Arc<LiveTap>) -> Self {
         let (tx, rx) = channel();
         Self {
             port,
@@ -173,6 +237,7 @@ impl KeeperPort {
             lease: CueLease::new(),
             cue_pair: Arc::new(AtomicBool::new(false)),
             open: None,
+            tap,
             tx,
             rx,
             sent_at: None,
@@ -231,10 +296,10 @@ impl KeeperPort {
     }
 
     fn send_raw(&mut self, bytes: Option<Vec<u8>>) {
-        if let (Some(bytes), Some(open)) = (bytes, &mut self.open)
-            && let Err(e) = open.out.send(&bytes)
+        if let Some(bytes) = bytes
+            && self.open.is_some()
         {
-            log::warn!("DN2 cue flag: {e}");
+            self.tap.send(&bytes);
         }
     }
 
@@ -242,12 +307,10 @@ impl KeeperPort {
         let Some(request) = request else {
             return;
         };
-        let Some(open) = &mut self.open else {
+        if self.open.is_none() {
             return;
-        };
-        if let Err(e) = open.out.send(request.bytes()) {
-            log::warn!("DN2 keeper: {e}");
         }
+        self.tap.send(request.bytes());
         self.sent_at = Some(Instant::now());
     }
 
@@ -255,6 +318,7 @@ impl KeeperPort {
         match (self.open.is_some(), dn2_listed()) {
             (true, false) => {
                 self.open = None;
+                self.tap.set_out(None);
                 // It may come back with another firmware: ask again then.
                 self.detect = Detect::new();
                 self.build = BuildInfoAsk::default();
@@ -266,7 +330,7 @@ impl KeeperPort {
                 }
             }
             (false, true) => {
-                self.open = open(&self.tx);
+                self.open = open(&self.tx, &self.tap);
                 if self.open.is_some() {
                     log::info!("DN2: MIDI port open");
                 }
@@ -407,6 +471,14 @@ impl KeeperPort {
             std::thread::sleep(Duration::from_millis(50));
             self.step();
         }
+    }
+}
+
+impl Drop for KeeperPort {
+    /// The port closes with the keeper: nobody else sends on it or hears it.
+    fn drop(&mut self) {
+        self.tap.set_out(None);
+        self.tap.listen(None);
     }
 }
 

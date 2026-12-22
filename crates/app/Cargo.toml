@@ -40,6 +40,7 @@ fades-control = { path = "../control", default-features = false }
 fades-decode = { path = "../decode" }
 fades-dsp = { path = "../dsp" }
 fades-dn2 = { path = "../dn2" }
+fades-launchpad = { path = "../launchpad" }
 fades-encode = { path = "../encode" }
 fades-engine = { path = "../engine", default-features = false }
 fades-formats = { path = "../formats" }

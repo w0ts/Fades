@@ -80,6 +80,7 @@ mod idle_sleep;
 mod inputs_demand;
 mod jog_wheel;
 mod keep_awake;
+mod launchpad;
 mod layout;
 mod learn_mode;
 mod learn_script;

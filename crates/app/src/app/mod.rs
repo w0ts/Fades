@@ -30,6 +30,7 @@ pub(crate) use phone_column::PhoneColumn;
 mod hub_main;
 mod input;
 mod inputs;
+mod launchpad;
 mod layout;
 mod layouts;
 mod library_compact;

@@ -565,6 +565,9 @@ pub struct Settings {
     pub dvs_clips: bool,
     /// Each live input deck's trim and what its view shows.
     pub live_input: crate::live_input::LiveInputSettings,
+    /// The Launchpad pages' settings (layout, octave, track pads…), as
+    /// `fades_launchpad::prefs::Prefs` stores them; empty: the defaults.
+    pub launchpad: Vec<u8>,
     /// Each deck's timecode control (records on turntables).
     pub timecode: crate::timecode::TimecodeSettings,
     /// Each Overbridge box's settings (latency, starts, shift, routes), by
@@ -746,6 +749,7 @@ impl Default for Settings {
             dvs_log: false,
             dvs_clips: false,
             live_input: crate::live_input::LiveInputSettings::default(),
+            launchpad: Vec::new(),
             timecode: crate::timecode::TimecodeSettings::default(),
             overbridge: std::collections::BTreeMap::new(),
         }

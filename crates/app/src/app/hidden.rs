@@ -120,5 +120,6 @@ impl App {
         self.follow_live_key();
         self.poll_timecode(state);
         self.poll_dn2();
+        self.poll_launchpad(state);
     }
 }
