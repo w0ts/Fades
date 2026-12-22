@@ -61,6 +61,7 @@ mod favorite_drops;
 mod find_key;
 mod fluid;
 mod folders;
+mod four_lanes;
 mod frame_cost;
 mod front_page;
 mod fx_menu;
