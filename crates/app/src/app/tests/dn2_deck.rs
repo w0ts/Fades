@@ -592,3 +592,37 @@ fn the_deck_names_the_program_that_holds_its_dn2() {
         ""
     );
 }
+
+/// A Micro (small header) Overbridge deck: its play, SYNC and MASTER on the
+/// title's line, beside the cover, so the waveform gets the room of a row
+/// (the User, 2026-12-22).
+#[test]
+fn a_micro_box_deck_has_its_buttons_on_the_title_s_line() {
+    use crate::deck_view::DeckSize;
+    let mut h = plugged("dn2-micro-buttons");
+    let state = h.app.engine_state();
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
+    let parts = h.app.decks[0].parts();
+    h.app.decks[0].set_layout(DeckSize::Micro, parts);
+    let deck = Dn2Deck::new(Box::new(Tone { pos: 0 }), None, 44_100.0, 512, 4096, 1);
+    h.app.outbox.push(Command::Dn2(0, Some(Box::new(deck))));
+    h.frame();
+    let texts = super::layout::frame_with_texts(&mut h);
+    let at = |name: &str| {
+        texts
+            .iter()
+            .filter(|(t, _)| t == name)
+            .map(|(_, r)| *r)
+            .min_by(|a, b| a.left().total_cmp(&b.left()))
+            .unwrap_or_else(|| panic!("{name} drawn"))
+    };
+    let (sync, master) = (at("SYNC"), at("MASTER"));
+    let on_line = texts.iter().any(|(t, r)| {
+        t == "A" && r.left() > master.right() && (r.center().y - sync.center().y).abs() < 14.0
+    });
+    assert!(
+        on_line,
+        "SYNC {sync:?} on the header's line, by the deck's letter"
+    );
+    assert!((master.center().y - sync.center().y).abs() < 1.0);
+}

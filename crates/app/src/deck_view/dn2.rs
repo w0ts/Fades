@@ -35,18 +35,11 @@ pub(super) fn split_room(left: f32, controls: f32, gap: f32, groups: bool) -> (f
 
 impl DeckView {
     /// The box's panel, `height` tall across the width left.
-    pub(crate) fn dn2_view(
-        &mut self,
-        ui: &mut Ui,
-        (height, sync): (f32, &SyncState),
-        out: &mut Vec<Command>,
-    ) {
+    pub(crate) fn dn2_view(&mut self, ui: &mut Ui, height: f32, out: &mut Vec<Command>) {
         let width = ui.available_width();
         let top = ui.cursor().top();
-        // The full header carries the buttons beside its cover.
-        if self.header_small() {
-            ui.horizontal(|ui| self.dn2_buttons(ui, sync, out));
-        }
+        // The header carries the buttons: beside its cover, on the title's
+        // line when it is small.
         self.snapshot_line(ui, width);
         let two_rows = super::stem_row::controls_two_rows(width);
         let left = height - (ui.cursor().top() - top);

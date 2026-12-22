@@ -349,8 +349,12 @@ impl DeckView {
                     };
                     if self.dn2.look.is_some() {
                         // An Overbridge deck: the box picker right after
-                        // the title, which names the box.
+                        // the title, which names the box; a small header
+                        // puts the box's buttons before it, on its one line.
                         ui.horizontal(|ui| {
+                            if small {
+                                self.dn2_buttons(ui, sync, out);
+                            }
                             let picker = super::layout_menu::ROW + ui.spacing().item_spacing.x;
                             let room = (ui.available_width() - picker).max(0.0);
                             ui.scope(|ui| {
