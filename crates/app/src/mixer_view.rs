@@ -1475,7 +1475,13 @@ impl MixerView {
         actions: &mut Vec<(Action, Trigger)>,
     ) {
         ui.set_width(column_width(compact));
-        if !self.no_key[i] {
+        if self.no_key[i] {
+            // Its room stays, empty, so the buttons under it do not move.
+            ui.scope(|ui| {
+                ui.set_invisible();
+                key_row(ui, i, compact, state, &mut Vec::new());
+            });
+        } else {
             key_row(ui, i, compact, state, actions);
         }
         self.cue_and_side(ui, i, send);

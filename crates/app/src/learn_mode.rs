@@ -56,7 +56,8 @@ pub(crate) fn is_on(ctx: &egui::Context) -> bool {
 /// learn mode (nothing while it is off). Only its visible part counts.
 pub(crate) fn tag(ui: &Ui, rect: Rect, action: Action) {
     let ctx = ui.ctx();
-    if !is_on(ctx) {
+    // A control laid out only to keep its room cannot be learned.
+    if !is_on(ctx) || !ui.is_visible() {
         return;
     }
     let rect = rect.intersect(ui.clip_rect());
