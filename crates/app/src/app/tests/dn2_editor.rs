@@ -180,7 +180,7 @@ fn another_box_on_the_deck_drops_the_editor() {
 }
 
 #[test]
-fn esc_closes_the_editor_s_window_first_and_its_keys_stay_with_it() {
+fn the_editor_keeps_its_keys_has_no_settings_and_esc_closes_it() {
     let mut h = playing("dn2-editor-keys");
     open(&mut h);
     h.frame();
@@ -192,22 +192,15 @@ fn esc_closes_the_editor_s_window_first_and_its_keys_stay_with_it() {
         "the pointer over the editor: Fades leaves it the keys"
     );
 
-    // The editor's settings, by its own keys, above the popup.
+    // Inside Fades the editor's settings had nothing to set: its keys open
+    // no window (the User, 2026-12-22).
     events(&mut h, key(egui::Key::Comma, egui::Modifiers::COMMAND));
     h.frame();
-    assert_eq!(h.app.dn2_editor.windows(), 1, "the editor's settings show");
+    assert_eq!(h.app.dn2_editor.windows(), 0, "no settings window");
+    assert!(h.app.dn2_editor.is_open());
 
     events(&mut h, key(egui::Key::Escape, egui::Modifiers::NONE));
-    h.frame();
-    h.frame();
-    assert!(
-        h.app.dn2_editor.is_open(),
-        "Esc closed the editor's window only"
-    );
-    assert_eq!(h.app.dn2_editor.windows(), 0);
-
-    events(&mut h, key(egui::Key::Escape, egui::Modifiers::NONE));
-    assert!(!h.app.dn2_editor.is_open(), "the next Esc closes the popup");
+    assert!(!h.app.dn2_editor.is_open(), "Esc closes the popup");
     h.frame();
     assert!(
         !editor_rules::has_keys(&h.ctx),
