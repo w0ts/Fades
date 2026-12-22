@@ -96,6 +96,9 @@ fn wave_and_switches(deck: &mut DeckView, ui: &mut Ui, wave: Rect) {
     let Some(view) = deck.live_view.as_deref_mut() else {
         return;
     };
+    if view.from_box {
+        loop_switch(ui, view, wave);
+    }
     if view.settings.only_waveform() {
         let placed = switches(ui, view, wave, true);
         if let Some(drawn) = &mut view.drawn {
@@ -582,6 +585,45 @@ impl Switch {
                 ..settings
             },
         }
+    }
+}
+
+/// Room the waveform's − and + take at its right edge, before the LOOP
+/// switch.
+const STEP_BUTTONS_WIDTH: f32 = 48.0;
+
+/// LOOP, left of an Overbridge deck's − and +, lit while its waveform
+/// stands still as a loop of bars instead of scrolling.
+fn loop_switch(ui: &mut Ui, view: &mut LiveView, wave: Rect) {
+    let p = toolkit::palette();
+    let text = tr("LOOP");
+    let width = toolkit::button::width(ui, text, SWITCH_TEXT);
+    let place = Rect::from_min_size(
+        pos2(wave.right() - STEP_BUTTONS_WIDTH - width, wave.top() + 2.0),
+        vec2(width, SWITCH_HEIGHT),
+    );
+    let looped = view.settings.looped;
+    let hint = if looped {
+        tr("Scroll the waveform again")
+    } else {
+        tr("Show the waveform as a loop of bars that stands still")
+    };
+    let clicked = ui
+        .put(
+            place,
+            toolkit::Button::new(text)
+                .lit(looped)
+                .color(p.lit)
+                .text_size(SWITCH_TEXT)
+                .size(place.size()),
+        )
+        .on_hover_text(hint)
+        .clicked();
+    if clicked {
+        view.edit(DeckInput {
+            looped: !looped,
+            ..view.settings
+        });
     }
 }
 

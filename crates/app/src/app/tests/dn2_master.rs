@@ -142,6 +142,69 @@ fn a_box_playing_alone_keeps_the_screen_drawing_at_its_refresh() {
     assert!(!h.app.something_moves(&state), "nothing moves");
 }
 
+/// The box's waveform as a loop of bars that stands still (the User,
+/// 2026-12-22): its playhead stands where the master clock is in the
+/// loop's bars, its two parts fill the loop, and LOOP and the length are
+/// kept with the box's view.
+#[test]
+fn the_box_s_loop_view_stands_on_the_master_clock_s_bars() {
+    let mut h = decks("overbridge-loop-view");
+    h.app.settings.live_input.boxes[1] = crate::live_input::DeckInput {
+        looped: true,
+        loop_bars: 1,
+        ..crate::live_input::DeckInput::default()
+    };
+    h.app
+        .outbox
+        .push(Command::Sync(SyncCommand::SetMaster(Some(1))));
+    let mut checked = 0;
+    for _ in 0..120 {
+        h.frame();
+        let state = h.app.engine_state();
+        let view = h.app.decks[1].live_view.as_deref().expect("the box's view");
+        let Some(looped) = view.looped() else {
+            continue;
+        };
+        checked += 1;
+        assert!(view.settings.looped && view.settings.loop_bars == 1);
+        let in_bar = state.sync.clock_beat.rem_euclid(4.0) / 4.0;
+        // One bar: the playhead is the clock's beat within its bar at the
+        // drawn end (which leads or lags the newest sound a little).
+        let rec = view.recording().expect("recording");
+        let head = view.recorded_head().expect("head");
+        let ahead = (head - rec.end_s()) * state.sync.clock_bpm / 60.0;
+        let off = ((looped.playhead - in_bar + 0.5).rem_euclid(1.0) - 0.5) * 4.0;
+        // After the beat clock settled (a tenth of the way a frame).
+        assert!(
+            checked < 30 || (off - ahead).abs() < 0.01,
+            "frame {checked}: {off} beats off, {ahead} ahead"
+        );
+        let bar_s = 4.0 * 60.0 / state.sync.clock_bpm;
+        let whole = looped.this_pass.1 - looped.last_pass.0;
+        assert!((whole - bar_s).abs() < 1e-9, "{whole} for a bar of {bar_s}");
+        assert!((looped.this_pass.0 - looped.last_pass.1).abs() < 1e-9);
+    }
+    assert!(checked > 50, "the loop drew: {checked}");
+    h.ui_frame();
+    let mut view = h.app.decks[1].live_view.take().expect("the box's view");
+    view.edit(crate::live_input::DeckInput {
+        looped: false,
+        ..view.settings
+    });
+    h.app.decks[1].live_view = Some(view);
+    frames(&mut h, 2);
+    let saved = h.app.settings.live_input.boxes[1];
+    assert!(!saved.looped && saved.loop_bars == 1, "kept: {saved:?}");
+    assert_eq!(
+        h.app.decks[1]
+            .live_view
+            .as_deref()
+            .and_then(|v| v.looped().filter(|_| v.settings.looped)),
+        None,
+        "scrolling again"
+    );
+}
+
 #[test]
 fn an_overbridge_deck_leads_at_its_fader_s_tempo_and_a_track_deck_follows() {
     let mut h = decks("overbridge-master");

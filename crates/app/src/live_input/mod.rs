@@ -13,6 +13,7 @@
 //! before the gain is the device's own input meter.
 
 pub mod analyser;
+pub mod loop_view;
 pub(crate) mod spread;
 mod view;
 pub mod zone;
@@ -102,6 +103,11 @@ pub struct DeckInput {
     /// The stereo spread shows (its own switch, apart from `show`; a file
     /// from before it reads as on).
     pub stereo: bool,
+    /// An Overbridge deck's waveform stands still as a loop of bars
+    /// instead of scrolling (`loop_view`).
+    pub looped: bool,
+    /// The loop's length in bars (1, 2 or 4; see `loop_view::bars`).
+    pub loop_bars: u8,
 }
 
 impl Default for DeckInput {
@@ -110,6 +116,8 @@ impl Default for DeckInput {
             trim_db: 0.0,
             show: Show::Both,
             stereo: true,
+            looped: false,
+            loop_bars: loop_view::DEFAULT_BARS,
         }
     }
 }
@@ -200,11 +208,16 @@ pub struct LiveView {
     /// Where the scrolling waveforms draw the recording's newest end,
     /// moving evenly between the pieces the sound comes in.
     recorded: crate::scroll_clock::RecordingClock,
+    /// Where the master clock's beats fall in the recording: the loop
+    /// view's bar lines.
+    beats: loop_view::BeatClock,
     /// The box's stems this frame, read before its sound and fed with it
     /// frame for frame (`feed`); room for a whole tap made once.
     stem_reads: Option<Box<StemReads>>,
     /// The texture the panel's waveform draws its density in.
     pub(crate) texture: Texture,
+    /// The loop view's second part (the pass before) draws its own.
+    pub(crate) loop_texture: Texture,
 }
 
 /// An Overbridge deck's stems as read from the engine's taps this frame,
@@ -289,8 +302,10 @@ impl LiveView {
             from_box: false,
             recording: Some(crate::waveform::live::LivePeaks::new(sample_rate.max(1))),
             recorded: crate::scroll_clock::RecordingClock::default(),
+            beats: loop_view::BeatClock::default(),
             stem_reads: None,
             texture: Texture::default(),
+            loop_texture: Texture::default(),
         }
     }
 
@@ -314,6 +329,22 @@ impl LiveView {
         if let Some(recording) = &self.recording {
             self.recorded.follow(recording.received_s(), now);
         }
+    }
+
+    /// The master clock is on `clock_beat` at `bpm` this frame, as the
+    /// recording ends now.
+    pub fn follow_clock(&mut self, clock_beat: f64, bpm: f64) {
+        if let Some(recording) = &self.recording {
+            self.beats.follow(clock_beat, bpm, recording.end_s());
+        }
+    }
+
+    /// The loop view this frame, at the recording's drawn end: where its
+    /// playhead is and what its two parts show.
+    pub fn looped(&self) -> Option<loop_view::Loop> {
+        let head = self.recorded_head()?;
+        let (beat, bpm) = self.beats.beat_at(head)?;
+        loop_view::place(head, beat, bpm, self.settings.loop_bars)
     }
 
     /// Where the scrolling waveforms draw the recording's newest end this
@@ -491,6 +522,14 @@ impl App {
             }
             if let Some(now) = frame_at {
                 view.follow_recording(now);
+            }
+        }
+        // The clock read right after the sound: the two stand at the same
+        // moment, where the loop view's bar lines fall in the recording.
+        let sync = self.engine_state().sync;
+        for deck in &mut self.decks {
+            if let Some(view) = deck.live_view.as_deref_mut() {
+                view.follow_clock(sync.clock_beat, sync.clock_bpm);
             }
         }
     }

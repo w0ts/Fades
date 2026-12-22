@@ -2,6 +2,7 @@ use crate::widgets::StyledMenu;
 use eframe::egui::{self, Button, Rect, Sense, Ui, vec2};
 use fades_engine::{Command, DeckCommand, DeckState};
 
+use crate::live_input::{LiveView, loop_view};
 use crate::toolkit::{self, palette};
 use crate::track_sections::Section;
 use crate::waveform;
@@ -141,35 +142,118 @@ impl DeckView {
     /// A live input's or an Overbridge deck's panel waveform in `rect`:
     /// what came in (the input, or the box's sound) as long ago as the
     /// deck's zoom shows, the newest at the right edge, in the big view's
-    /// look and colours; its − / + zoom it.
+    /// look and colours; its − / + zoom it. An Overbridge deck set to loop
+    /// shows a loop of bars standing still instead (`paint_loop`), its − / +
+    /// picking 1, 2 or 4 bars.
     pub(crate) fn paint_recording(&mut self, ui: &mut Ui, rect: Rect) {
         let span = 2.0 * self.zoom_of(ZoomKind::Deck);
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::get(ui.ctx()).well);
-        let mut texture = self
-            .live_view
-            .as_deref_mut()
-            .and_then(|v| v.texture.0.take());
+        let (mut texture, mut second) = self.live_view.as_deref_mut().map_or((None, None), |v| {
+            (v.texture.0.take(), v.loop_texture.0.take())
+        });
         let live = self.live_view.as_deref();
+        let looping = live.is_some_and(|v| v.from_box && v.settings.looped);
+        let looped = live.filter(|_| looping).and_then(LiveView::looped);
         if let Some((recording, end)) =
             live.and_then(|v| Some((v.recording()?, v.recorded_head()?)))
         {
-            let window = (end - span, end);
-            // Nothing in it is dimmed as played: all of it is.
-            let shown = (recording.peaks(), window.0);
-            self.paint_zoomed(ui, (&painter, rect, window), shown, ("panel", &mut texture));
+            if let Some(looped) = looped {
+                let textures = (&mut texture, &mut second);
+                self.paint_loop(ui, (&painter, rect), recording.peaks(), looped, textures);
+            } else {
+                let window = (end - span, end);
+                // Nothing in it is dimmed as played: all of it is.
+                let shown = (recording.peaks(), window.0);
+                self.paint_zoomed(ui, (&painter, rect, window), shown, ("panel", &mut texture));
+            }
         }
         if let Some(view) = self.live_view.as_deref_mut() {
             view.texture.0 = texture;
+            view.loop_texture.0 = second;
         }
         let hint = if self.live {
             "What the input plays, the newest at the right"
+        } else if looping {
+            "What the box plays, over and over the same bars: the playhead writes the new over the old"
         } else {
             "What the box plays, the newest at the right"
         };
         ui.allocate_rect(rect, egui::Sense::hover())
             .on_hover_text(crate::i18n::tr(hint));
-        self.zoom_buttons(ui, rect, ZoomKind::Deck);
+        if looping {
+            self.loop_buttons(ui, rect);
+        } else {
+            self.zoom_buttons(ui, rect, ZoomKind::Deck);
+        }
+    }
+
+    /// The loop view in `rect`: left of the playhead this pass from the
+    /// loop's first bar line, right of it the pass before, the beats and
+    /// bars as lines that stand still, the playhead in red.
+    fn paint_loop(
+        &self,
+        ui: &Ui,
+        (painter, rect): (&egui::Painter, Rect),
+        peaks: &waveform::Peaks,
+        looped: loop_view::Loop,
+        (texture, second): (
+            &mut Option<egui::TextureHandle>,
+            &mut Option<egui::TextureHandle>,
+        ),
+    ) {
+        let x = rect.left() + rect.width() * looped.playhead as f32;
+        let parts = [
+            (rect.left(), x, looped.this_pass, "panel", texture),
+            (x, rect.right(), looped.last_pass, "panel loop", second),
+        ];
+        for (left, right, window, view, texture) in parts {
+            if right - left < 1.0 {
+                continue;
+            }
+            let part = Rect::from_x_y_ranges(left..=right, rect.y_range());
+            let painter = painter.with_clip_rect(part);
+            self.paint_zoomed(
+                ui,
+                (&painter, part, window),
+                (peaks, window.0),
+                (view, texture),
+            );
+        }
+        let t = theme::get(ui.ctx());
+        let beats = loop_view::BAR_BEATS * f64::from(loop_view::bars(self.loop_bars()));
+        for beat in 1..beats as u32 {
+            let bar = f64::from(beat) % loop_view::BAR_BEATS == 0.0;
+            let (color, width) = grid_line(bar, &t);
+            let at = rect.left() + rect.width() * (f64::from(beat) / beats) as f32;
+            waveform::marker(painter, rect, at, color, width);
+        }
+        waveform::marker(painter, rect, x, t.danger, 2.0);
+    }
+
+    /// The loop's length on this deck, in bars.
+    fn loop_bars(&self) -> u8 {
+        self.live_view
+            .as_deref()
+            .map_or(loop_view::DEFAULT_BARS, |v| v.settings.loop_bars)
+    }
+
+    /// The loop's − / +: a longer loop, a shorter one (1, 2 or 4 bars).
+    fn loop_buttons(&mut self, ui: &mut Ui, rect: Rect) {
+        let hints = [
+            "A longer loop: 1, 2 or 4 bars",
+            "A shorter loop: 4, 2 or 1 bar",
+        ];
+        let Some(clicked) = Self::step_buttons(ui, rect, ("loop", self.index), hints) else {
+            return;
+        };
+        if let Some(view) = self.live_view.as_deref_mut() {
+            let loop_bars = loop_view::step(view.settings.loop_bars, clicked == 0);
+            view.edit(crate::live_input::DeckInput {
+                loop_bars,
+                ..view.settings
+            });
+        }
     }
 
     /// The recording of what comes in, on a live input or an Overbridge
@@ -960,37 +1044,43 @@ impl DeckView {
         if kind == ZoomKind::Strip && self.index != 0 {
             return;
         }
+        let hints = match kind {
+            ZoomKind::Deck => [
+                "Zoom out, on every deck (Ctrl + wheel)",
+                "Zoom in, on every deck (Ctrl + wheel)",
+            ],
+            ZoomKind::Strip => [
+                "Zoom out, on every waveform strip (Ctrl + wheel)",
+                "Zoom in, on every waveform strip (Ctrl + wheel)",
+            ],
+        };
+        let id = ("zoom", self.index, kind == ZoomKind::Strip);
+        if let Some(clicked) = Self::step_buttons(ui, rect, id, hints) {
+            let factor = if clicked == 0 {
+                ZOOM_STEP
+            } else {
+                1.0 / ZOOM_STEP
+            };
+            self.zoom(kind, factor);
+        }
+    }
+
+    /// A − and a + in `rect`'s top right corner, with their `hints`: which
+    /// one was clicked (0 the −, 1 the +).
+    fn step_buttons(
+        ui: &mut Ui,
+        rect: Rect,
+        id: impl std::hash::Hash + std::fmt::Debug + Copy,
+        hints: [&'static str; 2],
+    ) -> Option<usize> {
         let t = theme::get(ui.ctx());
         let size = vec2(20.0, (rect.height() - 4.0).min(18.0));
         let top = ((rect.height() - size.y) / 2.0).min(4.0);
-        let buttons = match kind {
-            ZoomKind::Deck => [
-                ("−", ZOOM_STEP, "Zoom out, on every deck (Ctrl + wheel)"),
-                (
-                    "+",
-                    1.0 / ZOOM_STEP,
-                    "Zoom in, on every deck (Ctrl + wheel)",
-                ),
-            ],
-            ZoomKind::Strip => [
-                (
-                    "−",
-                    ZOOM_STEP,
-                    "Zoom out, on every waveform strip (Ctrl + wheel)",
-                ),
-                (
-                    "+",
-                    1.0 / ZOOM_STEP,
-                    "Zoom in, on every waveform strip (Ctrl + wheel)",
-                ),
-            ],
-        };
-        for (i, (label, factor, hint)) in buttons.into_iter().enumerate() {
+        let mut clicked = None;
+        for (i, (label, hint)) in ["−", "+"].into_iter().zip(hints).enumerate() {
             let min = rect.right_top() + vec2(-(2.0 - i as f32) * (size.x + 2.0) - 2.0, top);
             let area = Rect::from_min_size(min, size);
-            let id = ui
-                .scope_id()
-                .with(("zoom", self.index, kind == ZoomKind::Strip, i));
+            let id = ui.scope_id().with((id, i));
             let response = ui
                 .interact(area, id, Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1011,9 +1101,10 @@ impl DeckView {
                 ink,
             );
             if response.clicked() {
-                self.zoom(kind, factor);
+                clicked = Some(i);
             }
         }
+        clicked
     }
 
     /// The deck's cue point (CUE).
