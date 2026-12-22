@@ -213,14 +213,10 @@ pub fn section_shown(entries: &[Entry], boxes_plugged: bool) -> bool {
     boxes_plugged || !entries.is_empty()
 }
 
-/// The section's folders: one per device type with snapshots or of a box
-/// plugged in, by name; each with its snapshots.
-pub fn folders<'a>(entries: &'a [Entry], plugged: &[String]) -> Vec<(String, Vec<&'a Entry>)> {
-    let mut types: Vec<String> = entries
-        .iter()
-        .map(|e| e.device_type.clone())
-        .chain(plugged.iter().cloned())
-        .collect();
+/// The section's folders: one per device type with snapshots, by name;
+/// each with its snapshots. A box plugged in with none has no folder.
+pub fn folders(entries: &[Entry]) -> Vec<(String, Vec<&Entry>)> {
+    let mut types: Vec<String> = entries.iter().map(|e| e.device_type.clone()).collect();
     types.sort_by_key(|t| t.to_lowercase());
     types.dedup();
     types
@@ -444,8 +440,12 @@ mod tests {
             entry("Wishes", "c"),
         ];
         assert!(section_shown(&entries, false));
-        let f = folders(&entries, &["Syntakt".to_string(), "Wishes".to_string()]);
+        let f = folders(&entries);
         let names: Vec<(&str, usize)> = f.iter().map(|(t, e)| (t.as_str(), e.len())).collect();
-        assert_eq!(names, [("Digitone II", 1), ("Syntakt", 0), ("Wishes", 2)]);
+        assert_eq!(
+            names,
+            [("Digitone II", 1), ("Wishes", 2)],
+            "a box plugged in with no snapshots has no folder (the User, 2026-12-22)"
+        );
     }
 }

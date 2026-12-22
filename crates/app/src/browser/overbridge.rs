@@ -176,11 +176,10 @@ impl Browser {
         if !open {
             return;
         }
-        let folders: Vec<(String, Vec<Entry>)> =
-            rules::folders(&self.overbridge.entries, &self.overbridge.plugged)
-                .into_iter()
-                .map(|(t, e)| (t, e.into_iter().cloned().collect()))
-                .collect();
+        let folders: Vec<(String, Vec<Entry>)> = rules::folders(&self.overbridge.entries)
+            .into_iter()
+            .map(|(t, e)| (t, e.into_iter().cloned().collect()))
+            .collect();
         super::tree::one_step_in(ui, |ui| {
             for (device_type, entries) in folders {
                 if !self.device_folder(ui, &device_type) {
