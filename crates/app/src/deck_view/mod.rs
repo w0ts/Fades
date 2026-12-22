@@ -2700,9 +2700,14 @@ impl DeckView {
     /// waveforms' playhead moves on (once per frame).
     pub fn follow_playhead(&mut self, state: &DeckState, now: std::time::Instant) {
         self.scroll.follow(state, now);
-        if let Some(view) = self.live_view.as_deref_mut() {
-            view.follow_recording(now);
-        }
+    }
+
+    /// When this frame drew the deck: the recording's playhead moves on at
+    /// that instant once the frame read its sound (`App::feed_live_views`),
+    /// so it follows the sound read in the same frame as the track decks'
+    /// reports.
+    pub(crate) fn frame_at(&self) -> Option<std::time::Instant> {
+        self.scroll.at()
     }
 
     /// The frame at `now` scales the zoomed waveforms against the master
@@ -2714,9 +2719,25 @@ impl DeckView {
         master: Option<f64>,
         now: std::time::Instant,
     ) -> bool {
-        let target = wave_scale::target(state.tempo, master);
+        // A recording (a live input's, an Overbridge deck's) is in seconds
+        // as they play: its speed is 1 whatever its tempo fader says, so a
+        // beat in it lines up under the master's beat at any distance.
+        let tempo = if self.recorded_head().is_some() && !state.loaded {
+            1.0
+        } else {
+            state.tempo
+        };
+        let target = wave_scale::target(tempo, master);
         self.wave_scale.follow(target, now);
         self.wave_scale.settling(target)
+    }
+
+    /// Where the scrolling waveforms draw a live input's or an Overbridge
+    /// deck's recording now, when it has one.
+    fn recorded_head(&self) -> Option<f64> {
+        self.live_view
+            .as_deref()
+            .and_then(crate::live_input::LiveView::recorded_head)
     }
 
     /// `state` with the playhead where the scrolling waveforms draw it
@@ -2724,10 +2745,7 @@ impl DeckView {
     /// A live input's or an Overbridge deck's: near the end of its
     /// recording, what comes in now, moving evenly.
     pub(crate) fn scrolled(&self, state: &DeckState) -> DeckState {
-        let head = self
-            .live_view
-            .as_deref()
-            .and_then(crate::live_input::LiveView::recorded_head);
+        let head = self.recorded_head();
         let position_s = match head {
             Some(head) if !state.loaded => head,
             _ => self.scroll.position(state),
@@ -3154,6 +3172,26 @@ mod tests {
             ..state
         };
         assert_eq!(view.scrolled(&other).position_s, 10.5);
+    }
+
+    /// A recording is in seconds as they play: whatever its deck's tempo
+    /// fader says (an Overbridge deck leading the clock), it shows the time
+    /// the master's window shows, so its beats stay under the master's.
+    #[test]
+    fn a_recording_scales_as_real_time_against_the_master() {
+        let mut view = DeckView::new(1);
+        view.live_view = Some(Box::new(crate::live_input::LiveView::of_box(44_100)));
+        let start = std::time::Instant::now();
+        let state = DeckState {
+            tempo: 1.05,
+            ..DeckState::default()
+        };
+        for k in 0..500 {
+            let now = start + std::time::Duration::from_millis(10 * k);
+            view.follow_master(&state, Some(1.05), now);
+        }
+        let scale = view.wave_scale.get();
+        assert!((scale - 1.0 / 1.05).abs() < 1e-9, "{scale}");
     }
 
     /// The panel's own controls: the panel that sent a command and a fresh

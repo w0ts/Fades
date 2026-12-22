@@ -228,6 +228,13 @@ impl LivePeaks {
         (self.peaks.origin + self.peaks.bins.len()) as f64 * self.peaks.bin_s
     }
 
+    /// Where the sound received so far ends (seconds from the start of the
+    /// recording), the frames of the bin still filling included: the
+    /// newest sound the engine has mixed.
+    pub fn received_s(&self) -> f64 {
+        self.end_s() + self.built.sum.frames as f64 / f64::from(self.rate)
+    }
+
     /// Bins kept now.
     #[cfg(test)]
     fn kept(&self) -> usize {

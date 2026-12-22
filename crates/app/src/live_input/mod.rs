@@ -308,10 +308,11 @@ impl LiveView {
         self.recording.as_ref()
     }
 
-    /// The frame at `now` draws the recording: its drawn end moves on.
+    /// The frame at `now` draws the recording: its drawn end moves on to
+    /// the sound received, read in the same frame as the engine's report.
     pub fn follow_recording(&mut self, now: std::time::Instant) {
         if let Some(recording) = &self.recording {
-            self.recorded.follow(recording.end_s(), now);
+            self.recorded.follow(recording.received_s(), now);
         }
     }
 
@@ -319,7 +320,7 @@ impl LiveView {
     /// frame (seconds from its start), when there is one.
     pub fn recorded_head(&self) -> Option<f64> {
         let recording = self.recording.as_ref()?;
-        Some(self.recorded.position(recording.end_s()))
+        Some(self.recorded.position(recording.received_s()))
     }
 
     /// Records the box's stems with its sound (a box whose track groups
@@ -464,6 +465,7 @@ impl App {
             }
             let saved = &mut self.settings.live_input.decks[d];
             let fresh = deck.live_view.is_none();
+            let frame_at = deck.frame_at();
             let view = deck
                 .live_view
                 .get_or_insert_with(|| Box::new(LiveView::new(rate, *saved)));
@@ -487,6 +489,9 @@ impl App {
                     engine.controller().read_live_input(d, |s| view.feed(s));
                 }
             }
+            if let Some(now) = frame_at {
+                view.follow_recording(now);
+            }
         }
     }
 }
@@ -504,6 +509,7 @@ fn feed_box_view(
         deck.live_view = None;
     }
     let fresh = deck.live_view.is_none();
+    let frame_at = deck.frame_at();
     let groups = deck.dn2.look.as_ref().is_some_and(crate::dn2::Look::groups);
     let view = deck
         .live_view
@@ -524,6 +530,9 @@ fn feed_box_view(
                 None => view.feed(s),
             });
         }
+    }
+    if let Some(now) = frame_at {
+        view.follow_recording(now);
     }
 }
 

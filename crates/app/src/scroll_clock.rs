@@ -116,6 +116,11 @@ impl ScrollClock {
         });
     }
 
+    /// When the last frame followed the deck.
+    pub(crate) fn at(&self) -> Option<Instant> {
+        self.last.map(|d| d.at)
+    }
+
     /// Where to draw the playhead of `state`: the engine's own position
     /// unless this frame's `follow` saw that same report.
     pub(crate) fn position(&self, state: &DeckState) -> f64 {
@@ -126,24 +131,16 @@ impl ScrollClock {
     }
 }
 
-/// How far behind the newest recorded sound a recording's playhead is
-/// drawn (seconds): more than the sound the frames take in at once (a few
-/// audio blocks, a bin), so there is always sound under it and it never
-/// waits for the next. As far as the drawn playhead may go past the
-/// report, so at most to the newest sound.
-const RECORDED_LAG_S: f64 = MAX_LEAD_S;
-/// How quickly a recording's playhead leans onto its sound (seconds):
-/// longer than a track deck's, as the sound comes at one pace only (no
-/// sync correction, no nudge to catch up with), so the pieces it comes in
-/// smooth out further.
-const RECORDED_TAU_S: f64 = 0.5;
-
 /// The playhead of a recording made as it plays (a live input's, an
 /// Overbridge deck's), moved on once per frame. The sound comes in pieces
-/// (the audio blocks a frame finds, a bin at a time): drawn at its newest,
-/// the waveform jerks by one, two or three of them from frame to frame.
-/// Here the playhead goes on at the sound's own pace, a little behind the
-/// newest sound, leaning onto it as a track deck's does onto the engine.
+/// (the audio blocks a frame finds): drawn at its newest, the waveform
+/// jerks by one, two or three of them from frame to frame. Its newest
+/// sound is what the engine mixes now, as a track deck's report is where
+/// it plays now: here the playhead follows the sound received exactly as a
+/// track deck's follows its reports (the same lean, no lag), so what
+/// plays now is at the playhead on every deck, in phase. When the sound is
+/// a little late the trace ends just short of the playhead; it is never
+/// moved back.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct RecordingClock {
     /// When the last frame drew, and where.
@@ -151,23 +148,22 @@ pub(crate) struct RecordingClock {
 }
 
 impl RecordingClock {
-    /// The frame at `now` draws a recording whose newest sound ends at
-    /// `end_s`. A recording started again (an earlier end) shows at once.
-    pub(crate) fn follow(&mut self, end_s: f64, now: Instant) {
-        let behind = end_s - RECORDED_LAG_S;
-        let shown_s = self.last.map_or(behind, |(at, shown_s)| {
+    /// The frame at `now` draws a recording whose sound received ends at
+    /// `received_s`. A recording started again (an earlier end) shows at
+    /// once.
+    pub(crate) fn follow(&mut self, received_s: f64, now: Instant) {
+        let shown_s = self.last.map_or(received_s, |(at, shown_s)| {
             let dt_s = now.saturating_duration_since(at).as_secs_f64();
-            leaning(shown_s, behind, (1.0, dt_s), RECORDED_TAU_S)
+            next_position(shown_s, received_s, 1.0, dt_s)
         });
         self.last = Some((now, shown_s));
     }
 
-    /// Where to draw the playhead of a recording ending at `end_s`: never
-    /// past its newest sound.
-    pub(crate) fn position(&self, end_s: f64) -> f64 {
-        self.last
-            .map_or(end_s - RECORDED_LAG_S, |(_, shown_s)| shown_s)
-            .min(end_s)
+    /// Where to draw the playhead of a recording received up to
+    /// `received_s`: where the last frame moved it, or the newest sound
+    /// before any frame did.
+    pub(crate) fn position(&self, received_s: f64) -> f64 {
+        self.last.map_or(received_s, |(_, shown_s)| shown_s)
     }
 }
 
@@ -367,12 +363,16 @@ mod tests {
                 came += 1;
             }
             let now = start + Duration::from_secs_f64(t);
-            let end = live.end_s();
+            let end = live.received_s();
             recorded.follow(end, now);
             let drawn = recorded.position(end);
-            assert!(drawn <= end && end - drawn < 0.1, "{t}: {drawn} of {end}");
             let state = playing(10.0 + (came * UNEVEN_BLOCK) as f64 / f64::from(rate));
             track.follow(&state, now);
+            // The same sound received as the track's report: drawn at the
+            // same place, to the bit of a nanosecond, whatever the blocks.
+            let off = drawn - (track.position(&state) - 10.0);
+            assert!(off.abs() < 1e-9, "{t}: recording {off} s off the track");
+            assert!(drawn <= end + MAX_LEAD_S, "{t}: {drawn} past {end}");
             let at = [end, drawn, track.position(&state)];
             if let Some(before) = last
                 && t > 0.5
@@ -392,7 +392,8 @@ mod tests {
 
     /// Measured (the User, 2026-12-22: "very not smooth"): drawn at its
     /// newest sound, a recording moves by one to four bins a frame; drawn
-    /// by its clock, evenly, as a track deck under the same blocks.
+    /// by its clock, evenly, as a track deck under the same blocks, and at
+    /// the very place the track deck's is (no lag: "fix the phase").
     #[test]
     fn a_recording_scrolls_evenly_whatever_the_blocks_it_comes_in() {
         for paired in [false, true] {
@@ -404,7 +405,7 @@ mod tests {
                 100.0 * worst(&track),
             );
             assert!(worst(&newest) > 0.3, "the steps it had");
-            assert!(worst(&drawn) < 0.04, "{drawn:?}");
+            assert!(worst(&drawn) < 1.0 / 15.0, "{drawn:?}");
             // A track deck's leans quicker (to catch a sync correction):
             // within a fifteenth, as between even blocks.
             assert!(worst(&track) < 1.0 / 15.0, "{track:?}");
@@ -415,12 +416,12 @@ mod tests {
     fn a_recording_started_again_shows_its_new_end_at_once() {
         let start = Instant::now();
         let mut clock = RecordingClock::default();
-        assert!((clock.position(1.0) - (1.0 - RECORDED_LAG_S)).abs() < 1e-12);
+        // No lag: before any frame, the newest sound is at the playhead.
+        assert_eq!(clock.position(1.0), 1.0);
         clock.follow(5.0, start);
         clock.follow(5.01, start + Duration::from_millis(10));
         let fresh = 0.02;
         clock.follow(fresh, start + Duration::from_millis(20));
-        assert!(clock.position(fresh) <= fresh);
-        assert!((clock.position(fresh) - (fresh - RECORDED_LAG_S)).abs() < 1e-12);
+        assert_eq!(clock.position(fresh), fresh);
     }
 }

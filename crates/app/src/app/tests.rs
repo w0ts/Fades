@@ -43,6 +43,7 @@ mod dn2_editor;
 #[cfg(any(target_os = "macos", windows))]
 mod dn2_firmware;
 mod dn2_master;
+mod dn2_phase;
 mod dn2_snapshots;
 #[cfg(any(target_os = "macos", windows))]
 mod dn2_snapshots_dn2d;

@@ -183,7 +183,7 @@ impl DeckView {
     /// faster or slower); only the master's speed is the reference: a deck
     /// shows what plays in the time the master's window shows, so decks at
     /// the same speed line up across the whole width.
-    pub(super) fn zoom_window(&self, state: &DeckState, kind: ZoomKind) -> (f64, f64) {
+    pub(crate) fn zoom_window(&self, state: &DeckState, kind: ZoomKind) -> (f64, f64) {
         let span = 2.0 * self.zoom_of(kind) * self.wave_scale.get();
         (
             state.position_s - span * PLAYHEAD_AT,

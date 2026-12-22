@@ -430,8 +430,10 @@ fn the_box_s_strip_scrolls_evenly_while_its_sound_comes_in_uneven_blocks() {
     let start = Instant::now();
     let mut out = vec![0.0; 2 * 320];
     let mut rendered = 0usize;
-    let (mut newest, mut drawn) = (Vec::new(), Vec::new());
-    let mut last: Option<(f64, f64)> = None;
+    let (mut newest, mut drawn, mut track) = (Vec::new(), Vec::new(), Vec::new());
+    let mut last: Option<(f64, f64, f64)> = None;
+    // A track deck whose reports come in the same blocks.
+    let mut track_clock = crate::scroll_clock::ScrollClock::default();
     for frame in 0..150usize {
         let t = frame as f64 / hz;
         // Blocks of 320 frames due by now, late by up to two blocks.
@@ -441,30 +443,52 @@ fn the_box_s_strip_scrolls_evenly_while_its_sound_comes_in_uneven_blocks() {
             h.renderer.render(&mut out, 2, None);
             rendered += 1;
         }
-        h.app.feed_live_views();
+        // As the app does: the report, the frame's instant, then the sound.
         let state = h.app.engine_state();
-        let view = &mut h.app.decks[0];
-        view.follow_playhead(&state.decks[0], start + Duration::from_secs_f64(t));
+        let now = start + Duration::from_secs_f64(t);
+        h.app.decks[0].follow_playhead(&state.decks[0], now);
+        h.app.feed_live_views();
+        let view = &h.app.decks[0];
         let recording = view.live_view.as_deref().and_then(|v| v.recording());
-        let end = recording.expect("recorded").end_s();
+        let end = recording.expect("recorded").received_s();
         let at = view.scrolled(&state.decks[0]).position_s;
-        assert!(at <= end, "frame {frame}: drawn {at} past {end}");
-        if let Some((e, a)) = last
+        assert!(at <= end + 0.05, "frame {frame}: drawn {at} past {end}");
+        let report = fades_engine::DeckState {
+            loaded: true,
+            playing: true,
+            tempo: 1.0,
+            position_s: (rendered * 320) as f64 / 44_100.0,
+            duration_s: 300.0,
+            ..fades_engine::DeckState::default()
+        };
+        track_clock.follow(&report, now);
+        let played = track_clock.position(&report);
+        if let Some((e, a, p)) = last
             && t > 0.5
         {
             newest.push((end - e) * hz);
             drawn.push((at - a) * hz);
+            track.push((played - p) * hz);
         }
-        last = Some((end, at));
+        last = Some((end, at, played));
     }
     let worst = |m: &[f64]| m.iter().map(|x| (x - 1.0).abs()).fold(0.0, f64::max);
     eprintln!(
-        "strip move off even, worst: newest {:.0} %, drawn {:.1} %",
+        "strip move off even, worst: newest {:.0} %, drawn {:.1} %, track {:.1} %",
         100.0 * worst(&newest),
-        100.0 * worst(&drawn)
+        100.0 * worst(&drawn),
+        100.0 * worst(&track)
     );
     assert!(worst(&newest) > 0.3, "the blocks are uneven: {newest:?}");
-    assert!(worst(&drawn) < 0.04, "{drawn:?}");
+    // As even as a track deck's playhead under the same blocks (the same
+    // clock, so the two stay in phase), and well under a block's step.
+    for (d, p) in drawn.iter().zip(&track) {
+        assert!(
+            (d - p).abs() < 1e-6,
+            "the recording moves as the track: {d} vs {p}"
+        );
+    }
+    assert!(worst(&drawn) < 0.1, "{drawn:?}");
     h.ui_frame();
     assert!(h.app.decks[0].strip_rect().is_some(), "drawn");
 }
