@@ -285,6 +285,9 @@ fn start(
         }
     };
     let previous = support::log::init();
+    // The embedded Overbridge helper's notes go to the log too.
+    #[cfg(target_os = "macos")]
+    support::tool_stderr::capture();
     // Before any worker thread lists the MIDI ports.
     fades_control::midi::start_on_main_thread();
     // After the log opens, so its lines are kept; before the engine starts.

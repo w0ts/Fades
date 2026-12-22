@@ -2,6 +2,8 @@ pub mod crash;
 pub mod github;
 pub mod log;
 pub mod reset;
+#[cfg(target_os = "macos")]
+pub mod tool_stderr;
 pub mod update;
 
 use std::path::PathBuf;
