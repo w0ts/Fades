@@ -74,9 +74,6 @@ const SAME_BPM: f64 = 1e-9;
 /// How much of the way to the newest reading each frame goes: the
 /// readings come in audio blocks, and the beat is steadier than they are.
 const LEAN: f64 = 0.1;
-/// A clock that has not moved for this long (seconds of the recording)
-/// stands still: nothing plays, and the playhead stands with it.
-const STILL_S: f64 = 0.3;
 
 /// Where the master clock's beats fall in a recording: the beat at the
 /// recording's start, read from the clock's beat and the recording's end
@@ -85,11 +82,10 @@ const STILL_S: f64 = 0.3;
 pub struct BeatClock {
     /// The beat at the recording's second 0, and the tempo it holds for.
     origin: Option<(f64, f64)>,
-    /// The clock's beat last read.
+    /// The clock's beat last read: a clock that stands still while the
+    /// box plays keeps the loop going at its tempo, so the loop stands
+    /// still (the playhead hides while the box does not play).
     last_beat: Option<f64>,
-    /// The recording's end when the clock last moved, and the latest end.
-    moved_at_s: f64,
-    end_s: f64,
 }
 
 impl BeatClock {
@@ -101,10 +97,6 @@ impl BeatClock {
         }
         let moved = self.last_beat != Some(clock_beat);
         self.last_beat = Some(clock_beat);
-        self.end_s = end_s;
-        if moved {
-            self.moved_at_s = end_s;
-        }
         let read = clock_beat - end_s * bpm / 60.0;
         self.origin = match self.origin {
             Some((origin, held_bpm)) if (held_bpm - bpm).abs() < SAME_BPM => {
@@ -120,14 +112,10 @@ impl BeatClock {
         };
     }
 
-    /// The clock's beat at `at_s` in the recording, and its tempo; while
-    /// the clock stands still (nothing plays), the beat it stands on.
+    /// The clock's beat at `at_s` in the recording, and its tempo.
     pub fn beat_at(&self, at_s: f64) -> Option<(f64, f64)> {
-        let (origin, bpm) = self.origin?;
-        match self.last_beat {
-            Some(beat) if self.end_s - self.moved_at_s > STILL_S => Some((beat, bpm)),
-            _ => Some((origin + at_s * bpm / 60.0, bpm)),
-        }
+        self.origin
+            .map(|(origin, bpm)| (origin + at_s * bpm / 60.0, bpm))
     }
 }
 
@@ -210,24 +198,24 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_standing_still_stops_the_playhead_on_its_beat() {
+    fn a_clock_standing_still_keeps_the_loop_going_at_its_tempo() {
         let mut c = BeatClock::default();
         c.follow(20.0, 120.0, 5.0);
-        // A short pause between two audio blocks: still on its tempo.
-        c.follow(20.0, 120.0, 5.1);
-        let (b, _) = c.beat_at(5.1).unwrap();
-        assert!((b - 20.2).abs() < 1e-12, "{b}");
-        // Nothing plays: the clock stays on 20 while the box goes on, and
-        // the playhead stands on 20 (the User, 2026-12-22: it wandered).
+        // The box plays while the clock stays on 20 (a stopped master):
+        // the loop goes on at the tempo, so the picture stands still (the
+        // User, 2026-12-22: holding the playhead made the picture scroll).
         c.follow(20.0, 120.0, 6.0);
         c.follow(20.0, 120.0, 7.0);
-        assert_eq!(c.beat_at(7.0).unwrap().0, 20.0);
-        assert_eq!(c.beat_at(9.0).unwrap().0, 20.0);
+        let (b, _) = c.beat_at(7.0).unwrap();
+        assert!((b - 24.0).abs() < 1e-12, "{b}");
+        let l = place(7.0, b, 120.0, 1).unwrap();
+        let later = place(7.5, c.beat_at(7.5).unwrap().0, 120.0, 1).unwrap();
+        assert!(
+            (later.this_pass.0 - l.this_pass.0).abs() < 1e-12,
+            "the bar line stays where it was"
+        );
         // Garbage is ignored.
         c.follow(f64::NAN, 120.0, 8.0);
-        assert_eq!(c.beat_at(7.0).unwrap().0, 20.0);
-        // It plays again: the loop follows the clock at once.
-        c.follow(24.0, 120.0, 9.0);
-        assert!((c.beat_at(9.0).unwrap().0 - 24.0).abs() < 1e-12);
+        assert!((c.beat_at(7.0).unwrap().0 - 24.0).abs() < 1e-12);
     }
 }
