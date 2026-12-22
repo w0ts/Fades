@@ -712,7 +712,7 @@ fn in_ext_the_clock_leads_and_follows_the_received_tempo() {
 }
 
 #[test]
-fn with_link_the_clock_leads_and_moves_forward_to_the_session_phase() {
+fn with_link_the_clock_steps_forward_to_the_session_phase_and_eases_back() {
     let mut s = Sync::default();
     s.handle(Command::SetLink(true));
     assert_eq!(s.state().master, None);
@@ -722,8 +722,11 @@ fn with_link_the_clock_leads_and_moves_forward_to_the_session_phase() {
     s.handle(Command::SetLink(true));
     s.follow_link(0.25);
     assert!((s.state().clock_beat - 0.25).abs() < 1e-9);
+    // Ahead, it only gives back a share of the gap (a jump back would
+    // start a box playing to the clock again).
     s.follow_link(0.2);
-    assert!((s.state().clock_beat - 0.25).abs() < 1e-9);
+    let back = 0.25 - s.state().clock_beat;
+    assert!(back > 0.0 && back < 0.01, "{back}");
 }
 
 #[test]

@@ -1,4 +1,5 @@
 mod clock_cause;
+mod link_follow;
 pub mod midi_clock;
 pub mod midi_clock_in;
 
@@ -20,7 +21,6 @@ const PHASE_TOLERANCE_BEATS: f64 = 0.001;
 /// grid's anchor.
 const BAR_BEATS: f64 = 4.0;
 
-const LINK_PHASE_EPSILON: f64 = 1e-4;
 /// How far past the halfway point (√2 between two multiples) a synced
 /// deck's tempo must go before its multiple changes: a drift of a few
 /// percent never flips it.
@@ -332,13 +332,14 @@ impl Sync {
         }
     }
 
+    /// With Link on and no deck here leading, the clock follows the
+    /// session's beat `phase` (`link_follow::link_step`).
     pub fn follow_link(&mut self, phase: f64) {
         if !self.state.link || self.state.leading {
             return;
         }
-        let delta = phase - self.state.clock_beat.rem_euclid(1.0);
-        if delta > LINK_PHASE_EPSILON {
-            self.state.clock_beat += delta;
+        if let Some(step) = link_follow::link_step(self.state.clock_beat, phase) {
+            self.state.clock_beat += step;
             self.outside_cause = Some(ClockCause::Link);
         }
     }
@@ -779,3 +780,6 @@ mod box_lead_tests;
 
 #[cfg(test)]
 mod clock_cause_tests;
+
+#[cfg(test)]
+mod link_follow_tests;
