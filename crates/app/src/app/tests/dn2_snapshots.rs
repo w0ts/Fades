@@ -316,3 +316,52 @@ fn the_right_pane_lists_the_snapshots_and_a_dragged_one_shows_its_name() {
         "the same question as from the left pane"
     );
 }
+
+/// OVERBRIDGE as the User wants it (2026-12-22): a click on its name or on
+/// a device type lists the snapshots in the right pane without opening
+/// anything; the arrow alone opens it, and then shows the device types,
+/// never the snapshots themselves.
+#[test]
+fn overbridge_lists_on_a_click_and_opens_only_by_its_arrow() {
+    let dir = tempfile::tempdir().unwrap();
+    let wishes = snapshot(dir.path(), "Wishes");
+    snapshot(dir.path(), "Digitone II");
+    let mut h = playing("snap-click", true, dir.path());
+    h.app.browser.fold_overbridge(true);
+    h.frame();
+    h.frame();
+    assert!(h.app.browser.overbridge_open());
+    let shapes = super::cues::frame_with(&mut h, Vec::new());
+    let drawn: Vec<String> = super::cues::texts(&shapes)
+        .into_iter()
+        .map(|(t, _)| t)
+        .collect();
+    assert!(drawn.iter().any(|t| t == "Wishes") && drawn.iter().any(|t| t == "Digitone II"));
+    assert!(
+        !drawn.iter().any(|t| t == "Live"),
+        "no snapshot in the left pane: {drawn:?}"
+    );
+
+    super::fades_sync::click_text(&mut h, "Wishes");
+    assert_eq!(h.app.browser.page_label(), "the Overbridge snapshots");
+    assert_eq!(
+        h.app.browser.listed_snapshots(),
+        std::slice::from_ref(&wishes)
+    );
+
+    super::fades_sync::click_text(&mut h, "OVERBRIDGE");
+    assert_eq!(h.app.browser.listed_snapshots().len(), 2, "every snapshot");
+    assert!(
+        h.app.browser.overbridge_open(),
+        "a click on its name does not close it"
+    );
+
+    h.app.browser.fold_overbridge(false);
+    h.frame();
+    h.frame();
+    assert!(!h.app.browser.overbridge_open());
+    super::fades_sync::click_text(&mut h, "OVERBRIDGE");
+    h.frame();
+    assert_eq!(h.app.browser.listed_snapshots().len(), 2);
+    assert!(!h.app.browser.overbridge_open(), "nor open it");
+}

@@ -2,8 +2,9 @@
 //! per device type. Shown while there are snapshots or a box is plugged
 //! in. A snapshot is dragged onto an Overbridge deck, or loaded onto one
 //! from its menu (the app asks first); it is deleted from its menu too.
-//! A click on OVERBRIDGE or on a device type's name lists those snapshots
-//! in the right pane (`snapshots_page`), with the same drag and menu.
+//! A click on OVERBRIDGE or on a device type lists those snapshots in the
+//! right pane (`snapshots_page`), with the drag and the menu; only the
+//! arrow opens or closes the section.
 
 use std::path::{Path, PathBuf};
 
@@ -15,9 +16,8 @@ use super::{Browser, BrowserAction, ListPage};
 use crate::i18n::tr;
 use crate::modal::Ask;
 use crate::snapshots::rules::{self, DeckBox};
-use crate::snapshots::{Entry, SnapshotDrag, Store};
+use crate::snapshots::{Entry, Store};
 use crate::toolkit::Icon;
-use crate::widgets::StyledMenu;
 
 const DECK_NAMES: [&str; DECKS] = ["A", "B", "C", "D"];
 
@@ -33,20 +33,12 @@ pub(super) struct Section {
     decks: [Option<DeckBox>; DECKS],
     /// The snapshot being renamed, and the name typed so far.
     renaming: Option<(PathBuf, String)>,
-    /// A device-type folder whose name was clicked: it opens or closes on
-    /// the next frame (its arrow keeps the state between runs).
-    toggle: Option<(String, bool)>,
     /// What the right pane lists while it shows the snapshots: one device
     /// type's, or all of them.
     pub(super) listed: Option<String>,
     pub(super) sort: crate::snapshots::listing::Sort,
     /// The row picked in the right pane.
     pub(super) picked: Option<PathBuf>,
-}
-
-/// The fold key of a device type's folder.
-fn folder_key(device_type: &str) -> String {
-    format!("overbridge/{device_type}")
 }
 
 /// The decks the snapshot `entry` may go onto.
@@ -58,30 +50,6 @@ fn decks_for(decks: &[Option<DeckBox>; DECKS], entry: &Entry) -> Vec<usize> {
                 .is_some_and(|b| rules::fits(&entry.device_type, &entry.meta, b))
         })
         .collect()
-}
-
-/// A snapshot's tooltip: when, what project, what firmware.
-fn tooltip(e: &Entry) -> String {
-    let m = &e.meta;
-    let mut lines = vec![format!(
-        "{} {}",
-        tr("Saved"),
-        fades_library::clock::LocalTime::from_unix(m.saved_at).date_text()
-    )];
-    if !m.project_name.is_empty() {
-        lines.push(format!("{} {}", tr("Project:"), m.project_name));
-    }
-    let firmware = [m.os_version.as_str(), m.wishes_version.as_str()]
-        .iter()
-        .filter(|s| !s.is_empty())
-        .copied()
-        .collect::<Vec<_>>()
-        .join(" / ");
-    if !firmware.is_empty() {
-        lines.push(format!("{} {firmware}", tr("Firmware:")));
-    }
-    lines.push(tr("Drag it onto an Overbridge deck of the same box to load it").to_string());
-    lines.join("\n")
 }
 
 impl Browser {
@@ -98,6 +66,22 @@ impl Browser {
     /// Reads the list of snapshots again (after one was saved).
     pub fn refresh_snapshots(&mut self) {
         self.overbridge.entries = self.overbridge.store.list();
+    }
+
+    /// Whether OVERBRIDGE's device types show under it.
+    #[cfg(test)]
+    pub(crate) fn overbridge_open(&self) -> bool {
+        self.is_open(&super::walk::Fold::Group(super::walk::Group::Caption(
+            "overbridge",
+        )))
+    }
+
+    /// Opens or closes OVERBRIDGE as its arrow does, on the next frame.
+    #[cfg(test)]
+    pub(crate) fn fold_overbridge(&mut self, open: bool) {
+        let fold = super::walk::Fold::Group(super::walk::Group::Caption("overbridge"));
+        self.folds.insert(fold.clone(), open);
+        self.toggled = Some(fold);
     }
 
     #[cfg(test)]
@@ -155,81 +139,59 @@ impl Browser {
         }
     }
 
+    /// OVERBRIDGE as one row like Collections: its arrow opens or closes the
+    /// device types under it, its name lists every snapshot in the right
+    /// pane. Each device type is one row that lists its snapshots there;
+    /// the snapshots themselves are rows of the right pane only.
     pub(super) fn overbridge_section(&mut self, ui: &mut Ui) {
         self.rename_popup(ui.ctx());
         if !self.overbridge_shown() {
             return;
         }
-        let (open, caption) = self.caption_row(ui, "overbridge", Icon::Elektron, "OVERBRIDGE");
-        if caption.clicked() {
-            // Its name lists every snapshot; the section stays open (its
-            // arrow alone closes it).
-            self.open_snapshots(None);
-            if !open {
-                let fold = super::walk::Fold::Group(super::walk::Group::Caption("overbridge"));
-                self.folds.insert(fold.clone(), true);
-                self.toggled = Some(fold);
-                ui.ctx().request_repaint();
-                return;
+        let group = super::walk::Group::Caption("overbridge");
+        let fold = super::walk::Fold::Group(group);
+        let forced = self.forced_open(&fold);
+        let selected = self.lists_snapshots(None);
+        let ((open, arrow), _) = crate::widgets::plus_row(ui, None, |ui| {
+            let (open, arrow) = crate::widgets::fold_arrow(ui, "overbridge", forced);
+            let name =
+                crate::widgets::tree_head_item_with(ui, selected, Icon::Elektron, "OVERBRIDGE")
+                    .on_hover_text(tr("Click to list every snapshot"));
+            crate::widgets::arrow_over_selected_bar(ui, &name, open, selected);
+            if name.clicked() {
+                self.open_snapshots(None);
             }
+            (open, arrow)
+        });
+        if self.tree_cursor_on(group) {
+            super::tree::mark_cursor(ui, arrow.rect);
         }
+        self.folds.insert(fold, open);
         if !open {
             return;
         }
-        let folders: Vec<(String, Vec<Entry>)> = rules::folders(&self.overbridge.entries)
+        let device_types: Vec<String> = rules::folders(&self.overbridge.entries)
             .into_iter()
-            .map(|(t, e)| (t, e.into_iter().cloned().collect()))
+            .map(|(t, _)| t)
             .collect();
         super::tree::one_step_in(ui, |ui| {
-            for (device_type, entries) in folders {
-                if !self.device_folder(ui, &device_type) {
-                    continue;
+            for device_type in device_types {
+                let selected = self.lists_snapshots(Some(&device_type));
+                let row =
+                    crate::widgets::tree_item_icon(ui, selected, Some(Icon::Folder), &device_type)
+                        .on_hover_text(tr("Click to list its snapshots"));
+                if row.clicked() {
+                    self.open_snapshots(Some(device_type));
                 }
-                super::tree::one_step_in(ui, |ui| {
-                    for entry in &entries {
-                        self.snapshot_row(ui, entry);
-                    }
-                });
             }
         });
     }
 
-    /// A device type's folder row: its fold arrow (a click opens or closes
-    /// it), then its name (a click lists its snapshots in the right pane and
-    /// opens it). Returns whether it is open.
-    fn device_folder(&mut self, ui: &mut Ui, device_type: &str) -> bool {
-        let forced = self
-            .overbridge
-            .toggle
-            .take_if(|(t, _)| t == device_type)
-            .map(|(_, open)| open);
-        let ((open, header), _) = crate::widgets::plus_row(ui, None, |ui| {
-            let (open, _) = crate::widgets::fold_arrow(ui, &folder_key(device_type), forced);
-            let header = crate::widgets::tree_head_item_mark(
-                ui,
-                Some(crate::widgets::Mark::Icon(Icon::Folder)),
-                crate::widgets::Work::default(),
-                device_type,
-            );
-            (open, header)
-        });
-        if header.clicked() {
-            self.open_snapshots(Some(device_type.to_string()));
-            if !open {
-                self.overbridge.toggle = Some((device_type.to_string(), true));
-                ui.ctx().request_repaint();
-            }
-        }
-        open
-    }
-
-    fn snapshot_row(&mut self, ui: &mut Ui, entry: &Entry) {
-        let row = crate::widgets::tree_item_icon(ui, false, Some(Icon::File), &entry.name)
-            .interact(egui::Sense::drag())
-            .on_hover_text(tooltip(entry));
-        row.dnd_set_drag_payload(SnapshotDrag::of(entry));
-        let entry = entry.clone();
-        row.styled_menu(|ui| self.snapshot_menu(ui, &entry));
+    /// Whether the right pane lists the snapshots of `device_type` (all
+    /// of them for `None`).
+    fn lists_snapshots(&self, device_type: Option<&str>) -> bool {
+        self.list_page == Some(ListPage::Snapshots)
+            && self.overbridge.listed.as_deref() == device_type
     }
 
     /// Shows the snapshots in the right pane: `device_type`'s, or all.
