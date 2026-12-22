@@ -93,7 +93,6 @@ impl Browser {
         if self.track_list.is_some() {
             return self.track_list_page(ui);
         }
-        page::header(ui, "Sets", "", |_| {});
         let pick = page::content(ui, |ui| self.sets_content(ui));
         page::footer(ui, &summary(self.performance_sets.len()), false, |_| {});
         match pick {

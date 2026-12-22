@@ -330,29 +330,33 @@ impl Browser {
             Of::Set(_) => None,
         };
         let copies = page.listed().is_some();
-        page::header(ui, "Track List", "", |ui| {
-            if ui.add(Button::new("Back")).clicked() {
-                pick = Some(Pick::Back);
-            }
-            let copy = Button::icon_text(Icon::Copy, "Copy");
-            if ui
-                .add_enabled(copies, copy)
-                .on_hover_text(tr("Copy the list as text"))
-                .clicked()
-            {
-                pick = Some(Pick::Copy);
-            }
-            let turns = [
-                (Icon::ChevronRight, "The next recording"),
-                (Icon::ChevronLeft, "The recording before"),
-            ];
-            for (to, (icon, hint)) in beside.into_iter().flatten().zip(turns) {
-                let turn = ui.add_enabled(to.is_some(), Button::icon(icon));
-                if turn.on_hover_text(tr(hint)).clicked() {
-                    pick = to.map(Pick::Turn);
+        page::toolbar(
+            ui,
+            |_| {},
+            |ui| {
+                if ui.add(Button::new("Back")).clicked() {
+                    pick = Some(Pick::Back);
                 }
-            }
-        });
+                let copy = Button::icon_text(Icon::Copy, "Copy");
+                if ui
+                    .add_enabled(copies, copy)
+                    .on_hover_text(tr("Copy the list as text"))
+                    .clicked()
+                {
+                    pick = Some(Pick::Copy);
+                }
+                let turns = [
+                    (Icon::ChevronRight, "The next recording"),
+                    (Icon::ChevronLeft, "The recording before"),
+                ];
+                for (to, (icon, hint)) in beside.into_iter().flatten().zip(turns) {
+                    let turn = ui.add_enabled(to.is_some(), Button::icon(icon));
+                    if turn.on_hover_text(tr(hint)).clicked() {
+                        pick = to.map(Pick::Turn);
+                    }
+                }
+            },
+        );
         let row = self.row_height;
         let clicked = page::content(ui, |ui| content(ui, &page, row));
         page::footer(ui, &page.summary(), false, |_| {});

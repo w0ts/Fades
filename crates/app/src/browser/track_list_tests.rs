@@ -100,15 +100,7 @@ fn the_bar_over_the_recordings_opens_a_track_list() {
     assert_shown(
         &drawn,
         &[
-            "Track List",
-            "Opener",
-            "Closer",
-            "0:00",
-            "4:05",
-            "3:20",
-            "1:03:20",
-            "1:00:00",
-            "Back",
+            "Back", "Opener", "Closer", "0:00", "4:05", "3:20", "1:03:20", "1:00:00", "Back",
         ],
     );
     assert_shown(&drawn, &["Mix one · 1:03:20 · 2 tracks"]);
@@ -221,7 +213,7 @@ fn a_sets_button_shows_its_tracks_without_playing_it() {
     assert!(b.track_list.is_some());
     // No such file here: the page says why it has nothing to show.
     let drawn = read(&mut b, &ctx);
-    assert_shown(&drawn, &["Track List", "Friday"]);
+    assert_shown(&drawn, &["Back", "Friday"]);
     let failed = |t: &String| t.starts_with("Cannot read the track list:");
     assert!(drawn.iter().any(failed), "{drawn:?}");
     click_text(&mut b, &ctx, "Back");

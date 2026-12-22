@@ -35,7 +35,7 @@ fn a_phone_reaches_a_recordings_track_list_and_shows_it_whole() {
         tap(&mut h, "Track list");
         h.until("the list is read", |app| app.browser.track_list_read());
         super::settle(&mut h);
-        for text in ["Track List", "Back", "Copy", "0:00", "3:20", "3:00", "5:00"] {
+        for text in ["Back", "Copy", "0:00", "3:20", "3:00", "5:00"] {
             let at = button(&mut h, text);
             assert!(
                 at.x > 0.0 && at.x < h.screen.x && at.y > 0.0 && at.y < h.screen.y,

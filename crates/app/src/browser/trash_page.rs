@@ -48,10 +48,14 @@ impl Browser {
     pub(super) fn trash_page(&mut self, ui: &mut Ui) {
         let held = self.trash.held();
         let mut empty = false;
-        page::header(ui, "Trash", "", |ui| {
-            let button = Button::new(tr("Empty Trash")).role(Role::Danger);
-            empty = ui.add_enabled(held.can_empty(), button).clicked();
-        });
+        page::toolbar(
+            ui,
+            |_| {},
+            |ui| {
+                let button = Button::new(tr("Empty Trash")).role(Role::Danger);
+                empty = ui.add_enabled(held.can_empty(), button).clicked();
+            },
+        );
         let pick = page::content(ui, |ui| self.trash_content(ui));
         let footer = match self.trash.listing.unreadable {
             0 => format!("{}. {}", held.text(), self.trash.listing.keep.line()),
