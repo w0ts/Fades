@@ -116,6 +116,19 @@ pub struct Stats {
     pub backlogs: u64,
     /// Ring frames the dropped backlogs skipped.
     pub trimmed: u64,
+    /// The reader came back after the ring had gone round (the output
+    /// stopped asking for sound, the device let go of): what it holds is
+    /// older than the ring, so it is emptied and the deck primes again in
+    /// silence. Not a backlog: nothing was late.
+    pub aways: u64,
+    /// Ring frames those returns skipped.
+    pub away_frames: u64,
+}
+
+/// A fill above this: the writer has gone round the ring since the reader
+/// last read, so the reader was away (the output stood still), not late.
+fn away_limit() -> f64 {
+    (CAPACITY as u64 - MARGIN) as f64
 }
 
 #[derive(Debug)]
@@ -355,6 +368,15 @@ impl Engine {
                 Some(self.ctl.update(self.target))
             }
             Phase::Running => {
+                if fill > away_limit() {
+                    // empty it now and prime again: a silent block, never
+                    // a jump in the middle of the sound
+                    self.stats.aways += 1;
+                    let skip = (fill - self.target).max(0.0).floor() as u64;
+                    self.stats.away_frames += src.skip(skip);
+                    self.restart();
+                    return None;
+                }
                 if fill > backlog_limit(self.target, self.max_block, self.fill().burst_frames()) {
                     self.stats.backlogs += 1;
                     self.stats.trimmed += src.skip((fill - self.target).floor() as u64);
@@ -610,6 +632,41 @@ mod tests {
         }
         assert!(e.stats.underruns >= 1);
         assert!(!e.is_running());
+    }
+
+    /// The output stood still for minutes (its device let go of) while
+    /// the box wrote on: the reader comes back to a ring that went round.
+    /// One silent block empties it and the deck primes again on its
+    /// target: no backlog counted, no jump in the sound.
+    #[test]
+    fn a_reader_back_after_the_ring_went_round_empties_it_in_silence() {
+        let mut e = Engine::new(48_000.0, 256, 256);
+        let target = target_frames(256, 48_000.0, Fill::default());
+        let mut src = Fake {
+            written: target as u64 + 10,
+            pos: 0,
+        };
+        e.render(&mut src, 256);
+        assert!(e.is_running());
+        src.written += 223 * 48_000;
+        e.render(&mut src, 256);
+        assert_eq!(e.played(), None, "a silent block");
+        assert_eq!(
+            (e.stats.aways, e.stats.backlogs, e.stats.trimmed),
+            (1, 0, 0)
+        );
+        assert!(e.stats.away_frames > 222 * 48_000);
+        for _ in 0..2 {
+            src.written += 256;
+            e.render(&mut src, 256);
+        }
+        assert!(e.is_running(), "primed again");
+        let fill = (src.written - src.pos) as f64 + e.staged as f64;
+        assert!((fill - target).abs() < 300.0, "{fill} vs {target}");
+        // a backlog within the ring is still a backlog
+        src.written += 11_000;
+        e.render(&mut src, 256);
+        assert_eq!((e.stats.aways, e.stats.backlogs), (1, 1));
     }
 
     fn with_safety(safety_ms: f32) -> Fill {

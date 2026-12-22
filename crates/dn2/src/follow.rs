@@ -105,9 +105,72 @@ struct Restart {
     run: u64,
 }
 
+/// What the last playing block did to the run, for the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Step {
+    /// Stopped, or nothing told yet.
+    #[default]
+    Stopped,
+    /// Where it should be: the run goes on.
+    Steady,
+    /// A step within `NUDGE_BEATS`: a correction of the same run.
+    Nudge,
+    /// A step of whole bars (within `BARS_SLACK`): the run goes on.
+    Bars,
+    /// A planned resync reached its bar line: a new run (`Clock::restart`).
+    Resync,
+    /// The first playing block after a stop or a lost place: a new run.
+    Start,
+    /// An announced loop's jump: its run, as announced.
+    Loop,
+    /// Any other step of the clock: a new run on a bar line.
+    Jump,
+}
+
+impl Step {
+    /// A number for an atomic, and back.
+    pub fn code(self) -> u64 {
+        self as u64
+    }
+
+    pub fn from_code(code: u64) -> Self {
+        [
+            Self::Stopped,
+            Self::Steady,
+            Self::Nudge,
+            Self::Bars,
+            Self::Resync,
+            Self::Start,
+            Self::Loop,
+            Self::Jump,
+        ]
+        .get(usize::try_from(code).unwrap_or(usize::MAX))
+        .copied()
+        .unwrap_or_default()
+    }
+
+    /// The word the log uses.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Stopped => "stopped",
+            Self::Steady => "steady",
+            Self::Nudge => "nudge",
+            Self::Bars => "bars",
+            Self::Resync => "resync",
+            Self::Start => "start",
+            Self::Loop => "loop",
+            Self::Jump => "jump",
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Clock {
     run: u64,
+    /// What the last block did, and its gap (quarter notes from where it
+    /// should have begun; NaN without one).
+    step: Step,
+    gap: f64,
     /// Where the next block should begin if nothing jumps.
     next: Option<f64>,
     start_beat: f64,
@@ -183,8 +246,13 @@ impl Clock {
         if t.playing {
             let ahead = LOOP_AHEAD_FRAMES * per_frame / ratio;
             let gap = self.next.map(|n| t.beats - n);
-            match gap {
-                Some(g) if g.abs() <= SAME => self.plan_restart(t, bar, ahead),
+            self.gap = gap.unwrap_or(f64::NAN);
+            let run = self.run;
+            self.step = match gap {
+                Some(g) if g.abs() <= SAME => {
+                    self.plan_restart(t, bar, ahead);
+                    Step::Steady
+                }
                 Some(g) if self.predicted.is_none() && carried(g, bar).is_some() => {
                     // a nudge or whole bars: the box plays on in its run
                     let bars = carried(g, bar).unwrap_or(0.0);
@@ -193,18 +261,29 @@ impl Clock {
                         r.beat += bars;
                     }
                     self.plan_restart(t, bar, ahead);
+                    if bars == 0.0 { Step::Nudge } else { Step::Bars }
                 }
                 _ => {
                     // a start or a jump is a fresh start already
+                    let start = self.next.is_none();
                     self.drop_restart();
-                    self.begin_run(t, bar, long);
+                    let kept = self.begin_run(t, bar, long);
+                    match (start, kept) {
+                        (true, _) => Step::Start,
+                        (false, true) => Step::Loop,
+                        (false, false) => Step::Jump,
+                    }
                 }
+            };
+            if self.run != run && matches!(self.step, Step::Steady | Step::Nudge | Step::Bars) {
+                self.step = Step::Resync;
             }
             self.next = Some(t.beats + long);
         } else {
             self.next = None;
             self.drop_prediction();
             self.drop_restart();
+            (self.step, self.gap) = (Step::Stopped, f64::NAN);
         }
         Segment {
             frame,
@@ -215,6 +294,18 @@ impl Clock {
             start_beat: self.start_beat,
             bar_beats: bar,
         }
+    }
+
+    /// What the last block did to the run, and its gap (quarter notes
+    /// from where it should have begun; NaN without one).
+    pub fn step(&self) -> (Step, f64) {
+        (self.step, self.gap)
+    }
+
+    /// The music's beats minus the box's: the whole bars carried within
+    /// this run.
+    pub fn carried_beats(&self) -> f64 {
+        self.offset
     }
 
     /// Forgets where the next block should begin: the next playing block
@@ -278,11 +369,13 @@ impl Clock {
     }
 
     /// A start or a jump: the announced loop jump keeps its run, anything
-    /// else gets a new one and starts on a bar line.
-    fn begin_run(&mut self, t: &Time, bar: f64, long: f64) {
+    /// else gets a new one and starts on a bar line. True = the announced
+    /// loop's jump.
+    fn begin_run(&mut self, t: &Time, bar: f64, long: f64) -> bool {
         match self.predicted.take() {
             Some(p) if self.next.is_some() && (t.beats - p.loop_start).abs() <= long + SAME => {
                 (self.run, self.start_beat) = (p.run, p.loop_start - self.offset);
+                true
             }
             p => {
                 self.offset = 0.0;
@@ -296,6 +389,7 @@ impl Clock {
                 } else {
                     last + bar
                 };
+                false
             }
         }
     }
@@ -459,6 +553,45 @@ mod tests {
             None,
             "a start is fresh already"
         );
+    }
+
+    #[test]
+    fn each_block_says_what_it_did_to_the_run() {
+        let mut c = Clock::new(10);
+        give(&mut c, at(4.0));
+        assert_eq!(c.step().0, Step::Start);
+        give(&mut c, at(4.02));
+        assert_eq!(c.step(), (Step::Steady, 0.0));
+        give(&mut c, at(4.05));
+        let (step, gap) = c.step();
+        assert_eq!(step, Step::Nudge);
+        assert!((gap - 0.01).abs() < 1e-9, "{gap}");
+        give(&mut c, at(4.07 - 16.0));
+        assert_eq!(c.step().0, Step::Bars);
+        assert!((c.carried_beats() + 16.0).abs() < 1e-9);
+        give(&mut c, at(-11.91 + 2.0));
+        assert_eq!(c.step().0, Step::Jump);
+        // a resync: steady blocks until its bar line, then a resync
+        c.restart();
+        let mut beat = -9.89;
+        let run = give(&mut c, at(beat)).run;
+        while c.step().0 == Step::Steady {
+            beat += 0.02;
+            give(&mut c, at(beat));
+        }
+        assert_eq!(c.step(), (Step::Resync, c.step().1));
+        assert!(c.step().1.abs() < 1e-9, "no gap: {}", c.step().1);
+        assert_ne!(give(&mut c, at(beat + 0.02)).run, run);
+        give(
+            &mut c,
+            Time {
+                playing: false,
+                ..at(0.0)
+            },
+        );
+        assert_eq!(c.step().0, Step::Stopped);
+        assert!((0..9).all(|k| Step::from_code(Step::from_code(k).code()) == Step::from_code(k)));
+        assert_eq!(Step::from_code(99), Step::Stopped);
     }
 
     #[test]

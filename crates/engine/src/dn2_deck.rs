@@ -7,7 +7,7 @@
 use crate::dn2_lead::{BAR_BEATS, Leading, OthersStop, box_runs};
 use crate::dn2_watch::Dn2Watch;
 use fades_dn2::audio::{BUS_CUE, BUS_GROUP, BUS_MAIN, BUS_RETURNS, Engine, GROUPS, IN_RATE};
-use fades_dn2::follow::{Clock, Segment, SyncSink, TIGHT_LEAD_MS, Time};
+use fades_dn2::follow::{Clock, Segment, Step, SyncSink, TIGHT_LEAD_MS, Time};
 use fades_dn2::ring::FrameSource;
 use fades_dn2::route::{self, Routes};
 use fades_mixer::FilterModel;
@@ -129,8 +129,13 @@ pub struct Dn2Deck {
     /// What moved the master clock's beat the deck is told next
     /// (`note_clock_cause`), named with a new run in the log.
     clock_cause: fades_sync::ClockCause,
+    /// The master deck at the block the deck is told next, for the log.
+    master: Option<usize>,
     /// Seconds of output since the box was last told where the music is.
     untold: f64,
+    /// What changed the run while the deck coasted (primed), told with
+    /// the first block the box hears again: its step, gap and cause.
+    coasted: Option<(Step, f64, fades_sync::ClockCause)>,
 }
 
 impl std::fmt::Debug for Dn2Deck {
@@ -183,7 +188,9 @@ impl Dn2Deck {
             told_run: 0,
             next_beat: None,
             clock_cause: fades_sync::ClockCause::default(),
+            master: None,
             untold: 0.0,
+            coasted: None,
         }
     }
 
@@ -245,6 +252,9 @@ impl Dn2Deck {
     pub fn resync(&mut self) {
         if self.playing {
             self.clock.restart();
+            if let Some(watch) = &self.watch {
+                watch.resync_asked();
+            }
         }
     }
 
@@ -336,9 +346,7 @@ impl Dn2Deck {
         let Some(watch) = &self.watch else {
             return;
         };
-        let stats = self.audio.stats;
-        let overruns = self.source.overruns();
-        watch.ring(stats.underruns, stats.backlogs, stats.trimmed, overruns);
+        watch.ring(self.audio.stats, self.source.overruns());
         if self.audio.played().is_none() {
             watch.silent(frames as u64);
         }
@@ -392,6 +400,11 @@ impl Dn2Deck {
         self.clock_cause = moved;
     }
 
+    /// The master deck with the beat `follow` is told next, for the log.
+    pub fn note_master(&mut self, master: Option<usize>) {
+        self.master = master;
+    }
+
     /// Tells the box's stream where the master clock is at the first frame of the
     /// last block: the DN2's sequencer locks to it. `beat` and `bpm` are the
     /// master clock's; `master_stopped`: another deck is the master and has
@@ -419,7 +432,7 @@ impl Dn2Deck {
         if let Some(top) = self.clock.restart_ahead(&time, played, ratio, self.rate) {
             sync.push(&top);
         }
-        self.count_run(&time, segment.run, frames);
+        self.count_run(&time, &segment, frames);
     }
 
     /// A block without the box's sound (the ring primes again): the box
@@ -439,6 +452,15 @@ impl Dn2Deck {
             return;
         }
         let _untold = self.clock.block(time, frames, 0.0, ratio, self.rate);
+        let (step, gap) = self.clock.step();
+        if self.coasted.is_none()
+            && matches!(
+                step,
+                Step::Resync | Step::Start | Step::Loop | Step::Jump | Step::Stopped
+            )
+        {
+            self.coasted = Some((step, gap, self.clock_cause));
+        }
         self.next_beat = time
             .playing
             .then(|| time.beats + frames as f64 * time.bpm / 60.0 / self.rate);
@@ -446,7 +468,8 @@ impl Dn2Deck {
 
     /// A run that changed while the box ran one (it stops and starts its
     /// pattern again on a bar line), or a stop while the deck plays.
-    fn count_run(&mut self, time: &Time, run: u64, frames: usize) {
+    fn count_run(&mut self, time: &Time, segment: &Segment, frames: usize) {
+        let run = segment.run;
         let before = std::mem::replace(&mut self.told_run, run);
         let expected = self.next_beat.take();
         if time.playing {
@@ -455,13 +478,39 @@ impl Dn2Deck {
         let Some(watch) = &self.watch else {
             return;
         };
+        let (step, gap) = self.clock.step();
+        watch.kept(step, gap);
+        let coasted = self.coasted.take();
+        watch.phase(&crate::dn2_watch::Phase {
+            clock_beat: time.beats,
+            told_beat: segment.beats,
+            carried: self.clock.carried_beats(),
+            bpm: time.bpm,
+            run,
+            fill_frames: self.source.available(),
+            master: self.master,
+            blocks: 0,
+            playing: self.playing,
+        });
         if before != 0 && run != 0 && run != before {
-            watch.new_run(
+            // a run begun while the deck primed: what began it then
+            let (step, gap, moved) = coasted.unwrap_or((
+                step,
                 expected.map_or(f64::NAN, |e| time.beats - e),
                 self.clock_cause,
-            );
+            ));
+            watch.new_run(crate::dn2_watch::RunNews {
+                gap,
+                moved,
+                step,
+                coasted: coasted.is_some(),
+                beat: time.beats,
+                start: segment.start_beat,
+                bpm: time.bpm,
+                master: self.master,
+            });
         } else if before != 0 && run == 0 && self.playing {
-            watch.stop();
+            watch.stop(self.master);
         }
     }
 
@@ -569,7 +618,7 @@ mod tests {
 
     impl FrameSource for Steady {
         fn available(&self) -> u64 {
-            100_000
+            8_000
         }
         fn position(&self) -> u64 {
             self.pos
@@ -1014,6 +1063,43 @@ mod tests {
 
     /// A playing deck whose ring runs dry for `dry` blocks of 256 frames
     /// after a steady start: its counts once it plays again.
+    /// A clock jump while the deck primes: the run it began is logged as
+    /// that jump (its gap, not the 0 the coasting blocks counted on), and
+    /// as begun while priming.
+    #[test]
+    fn a_jump_while_the_deck_primes_is_logged_as_that_jump() {
+        let (mut d, written, watch, _sink) = watched();
+        let mut strip = StemStrip::new(48_000.0);
+        let mut out = vec![0.0; 512];
+        d.set_playing(true);
+        written.store(d.latency_frames() as u64, Ordering::Relaxed);
+        let step = 256.0 / 24_000.0;
+        let mut beat = 9.0;
+        for k in 0..120 {
+            // blocks 50..70: the ring runs dry; the clock jumps at 65
+            let feed = if (50..70).contains(&k) {
+                0
+            } else if k < 50 {
+                256
+            } else {
+                512
+            };
+            written.fetch_add(feed, Ordering::Relaxed);
+            d.render(&mut out, &mut strip, FILTER);
+            if k == 65 {
+                beat += 2.0;
+            }
+            d.follow(256, (120.0, beat), false);
+            beat += step;
+        }
+        let c = watch.counts();
+        assert_eq!(c.new_runs, 1, "{c:?}");
+        assert!(c.unfollowed > 0, "it primed: {c:?}");
+        assert_eq!(c.last_step, Step::Jump);
+        assert!(c.run_coasted);
+        assert!((c.last_gap - 2.0).abs() < 1e-9, "{}", c.last_gap);
+    }
+
     fn after_a_dry_ring(dry: usize) -> crate::dn2_watch::Dn2Counts {
         let (mut d, written, watch, _sink) = watched();
         let mut strip = StemStrip::new(48_000.0);
@@ -1107,6 +1193,48 @@ mod tests {
         let c = watch.counts();
         assert_eq!((c.underruns, c.new_runs, c.stops), (0, 1, 1), "{c:?}");
         assert!((c.last_gap - 2.0).abs() < 1e-9, "{}", c.last_gap);
+        assert_eq!(c.last_step, fades_dn2::follow::Step::Jump);
+    }
+
+    /// The log's numbers: a resync's new run says it was one (no gap, the
+    /// pattern from a bar line), a nudge is counted, a stop names the
+    /// master, and every block leaves where the box was told it is.
+    #[test]
+    fn the_watch_says_why_a_run_began_and_where_the_box_was_told_it_is() {
+        use fades_dn2::follow::Step;
+        let (mut d, written, watch, _sink) = watched();
+        let mut strip = StemStrip::new(48_000.0);
+        let mut out = vec![0.0; 512];
+        d.set_playing(true);
+        d.note_master(Some(0));
+        written.store(d.latency_frames() as u64, Ordering::Relaxed);
+        let step = 256.0 / 24_000.0;
+        let mut beat = 9.0;
+        for k in 0..400 {
+            written.fetch_add(256, Ordering::Relaxed);
+            d.render(&mut out, &mut strip, FILTER);
+            if k == 5 {
+                d.resync();
+            }
+            if k == 300 {
+                beat += 0.01;
+            }
+            d.follow(256, (120.0, beat), k >= 390);
+            beat += step;
+        }
+        let c = watch.counts();
+        assert_eq!((c.new_runs, c.resyncs, c.stops), (1, 1, 1), "{c:?}");
+        assert_eq!(c.last_step, Step::Resync);
+        assert!(c.last_gap.abs() < 1e-9, "{}", c.last_gap);
+        assert!((c.run_start - 12.0).abs() < 1e-9, "{}", c.run_start);
+        assert_eq!((c.run_master, c.stop_master), (Some(0), Some(0)));
+        assert_eq!(c.nudges, 1);
+        assert!((c.last_nudge - 0.01).abs() < 1e-9);
+        assert_eq!(
+            (c.phase.blocks, c.phase.run, c.phase.master),
+            (400, 0, Some(0))
+        );
+        assert!((c.phase.clock_beat - (beat - step)).abs() < 1e-9);
     }
 
     #[test]

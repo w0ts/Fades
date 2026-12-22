@@ -217,6 +217,7 @@ struct Worker {
     watch: Option<Arc<Dn2Watch>>,
     report: Option<Box<dyn SyncSink + Send>>,
     watch_log: WatchLog,
+    phase_log: super::phase_log::PhaseLog,
 }
 
 /// Whether a stream open with `current` blocks per transfer (`None`: none
@@ -249,6 +250,7 @@ impl Worker {
             watch: None,
             report: None,
             watch_log: WatchLog::default(),
+            phase_log: super::phase_log::PhaseLog::default(),
         }
     }
 
@@ -340,7 +342,10 @@ impl Worker {
             report: self.report.as_ref().map(|r| r.report()),
             starts,
         };
-        let lines = self.watch_log.look(now, seen, f64::from(rate));
+        if let Some(line) = self.phase_log.look(now, &seen) {
+            log::info!("{line}");
+        }
+        let lines = self.watch_log.look(now, &seen, f64::from(rate));
         for line in &lines {
             if line.warn {
                 log::warn!("{}", line.text);
@@ -363,6 +368,7 @@ impl Worker {
         self.watch = Some(Arc::clone(&watch));
         self.report = report;
         self.watch_log.new_deck();
+        self.phase_log.new_deck();
         deck.with_watch(watch)
     }
 

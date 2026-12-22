@@ -1914,6 +1914,7 @@ impl Renderer {
                 deck.render(buf, &mut self.stem_strips[ch], filter);
                 let master_stopped = stopped_master.is_some_and(|m| m != ch);
                 deck.note_clock_cause(moved_from);
+                deck.note_master(clock.master);
                 deck.follow(frames, (clock.clock_bpm, clock_from), master_stopped);
                 // The stems first: the screen reads no more of them than
                 // of the deck's sound.

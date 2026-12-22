@@ -24,7 +24,8 @@ struct Silent {
 
 impl FrameSource for Silent {
     fn available(&self) -> u64 {
-        1_000_000
+        // always above the fill target, never more than the ring holds
+        8_000
     }
     fn position(&self) -> u64 {
         self.pos

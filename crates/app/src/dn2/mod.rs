@@ -33,6 +33,7 @@ mod follow_bench_tests;
 pub mod master;
 #[cfg(any(target_os = "macos", windows))]
 mod name_ask;
+pub mod phase_log;
 #[cfg(any(target_os = "macos", windows))]
 mod port;
 #[cfg(any(target_os = "macos", windows))]
