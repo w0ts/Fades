@@ -86,6 +86,63 @@ fn zips(folder: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// `path` is in this test run's own home, never in the person's folders.
+fn in_the_test_home(what: &str, path: &Path) {
+    let home = crate::dirs::test_home();
+    assert!(
+        path.starts_with(home),
+        "{what} is {}, outside the test home {}",
+        path.display(),
+        home.display()
+    );
+    let Some(real) = std::env::home_dir() else {
+        return;
+    };
+    assert_ne!(home, real, "the test home is the person's own");
+    for own in [
+        "Documents",
+        "Library",
+        "Music",
+        "AppData/Roaming",
+        ".local/share",
+    ] {
+        assert!(
+            !path.starts_with(real.join(own)),
+            "{what} is {}, in the person's {own}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn the_offline_app_finds_its_folders_in_the_test_home_only() {
+    let (app, _renderer) = crate::App::offline();
+    let backup = &app.prefs.backup.config;
+    let paths = [
+        ("the backup folder", backup.default_folder.clone()),
+        ("the backup page's file", backup.store_file.clone()),
+        ("the data backed up", backup.data_dir.clone()),
+        ("the backup work folder", backup.work_dir.clone()),
+        ("the old library copies", backup.library_backup_dir.clone()),
+        ("the sync backups", backup.sync_backup_dir.clone()),
+        ("the sync safety copies", backup.safety_dir.clone()),
+        ("the data folder", crate::dirs::data()),
+        ("the music folder", crate::dirs::music()),
+        ("the settings", crate::prefs::settings_path()),
+        ("the library", crate::browser::library_path()),
+        ("the mappings", crate::controls::mappings_path()),
+        ("the session files", crate::session_files::root()),
+        ("the imports", crate::storage::imports_dir()),
+        ("the recordings", app.settings.recordings_dir.clone()),
+        ("the samples", app.settings.samples_dir.clone()),
+        ("the sample sets", app.settings.sets_dir.clone()),
+        ("the stems", app.settings.stems_dir.clone()),
+    ];
+    for (what, path) in &paths {
+        in_the_test_home(what, path);
+    }
+}
+
 #[test]
 fn back_up_now_writes_one_verified_zip_without_secrets() {
     let (mut h, config) = app_with_data("backup-now", Duration::from_secs(3600));

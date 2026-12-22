@@ -23,6 +23,9 @@ pub fn rebase_container(text: &str, home: &str) -> String {
     out
 }
 
+/// The person's home folder; in this crate's tests a folder the test run
+/// owns (`test_home`), so no test reads or writes the person's own files.
+#[cfg(not(test))]
 pub fn home() -> PathBuf {
     // On iOS the app's own container: `HOME` is not always set there, and
     // the working directory is read-only.
@@ -32,6 +35,28 @@ pub fn home() -> PathBuf {
     std::env::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
+#[cfg(test)]
+pub fn home() -> PathBuf {
+    test_home().to_owned()
+}
+
+/// The home folder of this test process, in the temporary folder: every
+/// path made from `home` or `data` lands in it. A process id comes back, so
+/// what an earlier process left under it is cleared the first time.
+#[cfg(test)]
+pub fn test_home() -> &'static Path {
+    static HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("fades-test-home-{}", std::process::id()));
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => panic!("a leftover test home {} stays: {e}", dir.display()),
+        }
+        dir
+    })
+}
+
 /// The folder of the app's data (settings, library, mappings, kits, models,
 /// logs, stem cache).
 pub fn data() -> PathBuf {
@@ -39,7 +64,15 @@ pub fn data() -> PathBuf {
 }
 
 fn data_base_here() -> PathBuf {
-    data_base(System::current(), &home(), &|name| std::env::var_os(name))
+    // In tests no variable may point the data at the person's own folder.
+    let var = |name: &str| {
+        if cfg!(test) {
+            None
+        } else {
+            std::env::var_os(name)
+        }
+    };
+    data_base(System::current(), &home(), &var)
 }
 
 pub fn user_music() -> PathBuf {
