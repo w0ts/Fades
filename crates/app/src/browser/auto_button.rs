@@ -259,40 +259,55 @@ fn box_body(ui: &mut Ui, current: Mode) -> Option<Mode> {
     ui.label(RichText::new(title).size(Type::CAPTION).color(t.text_dim));
     ui.add_space(Space::S);
     let mut pick = None;
-    for mode in Mode::ALL {
-        if mode_row(ui, mode, mode == current, &t) {
+    for (i, mode) in Mode::ALL.into_iter().enumerate() {
+        if mode_block(ui, i, mode, mode == current, &t) {
             pick = Some(mode);
         }
-        let margin = egui::Margin {
-            left: NAME_X,
-            right: 0,
-            top: 0,
-            bottom: 6,
-        };
-        egui::Frame::new().inner_margin(margin).show(ui, |ui| {
-            let text = RichText::new(summary(mode))
-                .size(Type::CAPTION)
-                .color(t.text_dim);
-            ui.add(egui::Label::new(text).wrap());
-        });
     }
     pick
 }
 
-/// A mode's name in the box, with its tick and icon; whether it was
-/// clicked.
-fn mode_row(ui: &mut Ui, mode: Mode, current: bool, t: &theme::Theme) -> bool {
+/// A mode in the box: its name, then its lines; a click anywhere on it picks
+/// it. Whether it was clicked.
+fn mode_block(ui: &mut Ui, i: usize, mode: Mode, current: bool, t: &theme::Theme) -> bool {
+    let fill = ui.painter().add(egui::Shape::Noop);
+    let block = ui
+        .scope(|ui| {
+            mode_row(ui, mode, current, t);
+            let margin = egui::Margin {
+                left: NAME_X,
+                right: 0,
+                top: 0,
+                bottom: 6,
+            };
+            egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+                let text = RichText::new(summary(mode))
+                    .size(Type::CAPTION)
+                    .color(t.text_dim);
+                ui.add(egui::Label::new(text).wrap().selectable(false));
+            });
+        })
+        .response
+        .rect;
+    let id = ui.scope_id().with(("auto-mode", i));
+    let response = ui.interact(block, id, egui::Sense::click());
+    if response.hovered() {
+        ui.painter()
+            .set(fill, egui::Shape::rect_filled(block, 0.0, t.control));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response.clicked()
+}
+
+/// A mode's name in the box, with its tick and icon.
+fn mode_row(ui: &mut Ui, mode: Mode, current: bool, t: &theme::Theme) {
     let row = if ui.input(egui::InputState::has_touch_screen) {
         TOUCH_ROW_H
     } else {
         ROW_H
     };
-    let (rect, response) = ui.allocate_exact_size(vec2(BOX_W, row), egui::Sense::click());
+    let (rect, _) = ui.allocate_exact_size(vec2(BOX_W, row), egui::Sense::hover());
     let painter = ui.painter();
-    if response.hovered() {
-        painter.rect_filled(rect, 0.0, t.control);
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
     let y = rect.center().y;
     let ink = if current {
         crate::toolkit::ink::Ink::Accent.color()
@@ -313,7 +328,6 @@ fn mode_row(ui: &mut Ui, mode: Mode, current: bool, t: &theme::Theme) -> bool {
     let at = egui::pos2(rect.left() + f32::from(NAME_X), y);
     let font = egui::FontId::proportional(Type::BODY);
     painter.text(at, egui::Align2::LEFT_CENTER, tr(mode.name()), font, ink);
-    response.clicked()
 }
 
 fn tooltip(mode: Mode) -> String {

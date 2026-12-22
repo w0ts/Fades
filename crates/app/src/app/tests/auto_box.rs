@@ -73,6 +73,28 @@ fn a_mode_clicked_in_the_box_is_picked_and_the_box_closes() {
 }
 
 #[test]
+fn a_click_on_a_mode_s_lines_picks_it_too() {
+    let mut h = Harness::new("auto-box-lines");
+    h.tracks(&["Alpha", "Beta"]);
+    h.app.browser.open_matching();
+    h.frame();
+    h.frame();
+    click_auto(&mut h);
+    let shapes = frame_with(&mut h, Vec::new());
+    let lines: Vec<String> = Mode::AutoMix
+        .steps()
+        .iter()
+        .map(|s| format!("• {}", tr(s)))
+        .collect();
+    let lines = text_at(&shapes, &lines.join("\n"), screen(&h));
+    let lines = lines.first().expect("Auto Mix's lines in the box");
+    click(&mut h, lines.center(), egui::PointerButton::Primary);
+    h.frame();
+    assert_eq!(h.app.settings.automation.mode, Mode::AutoMix);
+    assert!(!h.app.browser.auto_button.box_open());
+}
+
+#[test]
 fn a_click_elsewhere_or_its_time_running_out_closes_the_box() {
     let mut h = Harness::new("auto-box-close");
     h.tracks(&["Alpha", "Beta"]);
