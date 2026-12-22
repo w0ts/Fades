@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<title>Fades</title>
+<!-- The macOS icon: full bleed (square, opaque, no rounding or shadow of its own), since macOS masks every app icon to its own shape. Same art as fades-app.svg, its content 1.2 times larger. -->
+<defs>
+<linearGradient id="tile-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#16191f"/><stop offset="1" stop-color="#0e0f11"/></linearGradient>
+<linearGradient id="tile-sheen" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0.03"/><stop offset="0.45" stop-color="#ffffff" stop-opacity="0"/></linearGradient>
+<linearGradient id="stem" gradientUnits="userSpaceOnUse" x1="0" y1="410" x2="0" y2="780"><stop offset="0" stop-color="#B28F23"/><stop offset="0.35" stop-color="#B28F23"/><stop offset="1" stop-color="#B28F23" stop-opacity="0"/></linearGradient>
+<linearGradient id="mid" gradientUnits="userSpaceOnUse" x1="490" y1="0" x2="690" y2="0"><stop offset="0" stop-color="#E0218A"/><stop offset="1" stop-color="#E0218A" stop-opacity="0.25"/></linearGradient>
+</defs>
+<rect width="1024" height="1024" fill="url(#tile-bg)"/>
+<rect width="1024" height="1024" fill="url(#tile-sheen)"/>
+<g transform="translate(512 512) scale(1.2) translate(-512 -512)">
+<rect x="330" y="250" width="376" height="134" rx="14" fill="#2b8cf5"/><rect x="330" y="410" width="134" height="370" rx="14" fill="url(#stem)"/><rect x="490" y="410" width="180" height="134" rx="14" fill="url(#mid)"/>
+</g>
+</svg>
