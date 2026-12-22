@@ -14,6 +14,7 @@
 
 pub mod analyser;
 pub mod loop_view;
+pub mod scope;
 pub(crate) mod spread;
 mod view;
 pub mod zone;
@@ -108,6 +109,11 @@ pub struct DeckInput {
     pub looped: bool,
     /// The loop's length in bars (1, 2 or 4; see `loop_view::bars`).
     pub loop_bars: u8,
+    /// How much time the scope shows (an index of `scope::FREE_S` or,
+    /// locked to the beat, of `scope::BEATS`).
+    pub scope_length: u8,
+    /// The scope's trace starts on the master clock's beats.
+    pub scope_beat: bool,
 }
 
 impl Default for DeckInput {
@@ -118,6 +124,8 @@ impl Default for DeckInput {
             stereo: true,
             looped: false,
             loop_bars: loop_view::DEFAULT_BARS,
+            scope_length: scope::DEFAULT_LENGTH,
+            scope_beat: false,
         }
     }
 }
@@ -188,6 +196,10 @@ pub struct LiveView {
     pending: usize,
     shown: Shown,
     scope: Vec<f32>,
+    /// The scope's automatic gain, and the samples fed since it last
+    /// drew (its clock).
+    scope_gain: scope::AutoGain,
+    fed_since_scope: usize,
     /// The newest frames after the gain, for the stereo spread.
     spread: crate::timecode::scope::Scope,
     /// The deck's input as the app has it this frame.
@@ -294,6 +306,8 @@ impl LiveView {
             pending: 0,
             shown: Shown::default(),
             scope: Vec::new(),
+            scope_gain: scope::AutoGain::default(),
+            fed_since_scope: 0,
             spread: crate::timecode::scope::Scope::default(),
             input: Input::default(),
             raw_hold: crate::clip_meter::Hold::default(),
@@ -385,6 +399,7 @@ impl LiveView {
             }
         }
         self.pending += stereo.len() / 2;
+        self.fed_since_scope += stereo.len() / 2;
     }
 
     /// Starts a frame's read of the box's stems: what the last frame read
@@ -444,15 +459,40 @@ impl LiveView {
         &self.spectrum
     }
 
-    /// The scope's samples: `SCOPE_S` of the newest, from a trigger.
-    pub fn scope_trace(&mut self) -> &[f32] {
-        let rate = self.sample_rate as f32;
-        let window = (rate * analyser::SCOPE_S) as usize;
-        let search = ((rate * analyser::TRIGGER_S) as usize).min(analyser::HISTORY - window);
-        self.scope.resize(window + search, 0.0);
-        self.history.latest(&mut self.scope);
-        let start = analyser::scope_start(&self.scope, window);
-        &self.scope[start..start + window]
+    /// The scope's samples and the gain to draw them with: the newest
+    /// stretch of its length, from a rising zero crossing, or, locked to
+    /// the beat, from the master clock's last whole stretch of beats
+    /// (`scope::beat_window`).
+    pub fn scope_trace(&mut self) -> (&[f32], f32) {
+        let rate = f64::from(self.sample_rate);
+        let length = self.settings.scope_length;
+        let locked = self
+            .settings
+            .scope_beat
+            .then(|| {
+                let end = self.recording.as_ref()?.end_s();
+                let (beat, bpm) = self.beats.beat_at(end)?;
+                scope::beat_window(analyser::HISTORY, beat, bpm, rate, length)
+            })
+            .flatten();
+        let (start, window) = if let Some((start, window)) = locked {
+            // Only the stretch from its start to the newest sample.
+            self.scope.resize(analyser::HISTORY - start, 0.0);
+            self.history.latest(&mut self.scope);
+            (0, window)
+        } else {
+            let window = scope::free_window(length, rate).min(analyser::HISTORY / 2);
+            let search =
+                ((rate * f64::from(analyser::TRIGGER_S)) as usize).min(analyser::HISTORY - window);
+            self.scope.resize(window + search, 0.0);
+            self.history.latest(&mut self.scope);
+            (analyser::scope_start(&self.scope, window), window)
+        };
+        let trace = &self.scope[start..start + window];
+        let peak = trace.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        let dt = std::mem::take(&mut self.fed_since_scope) as f64 / rate.max(1.0);
+        let gain = self.scope_gain.follow(peak, dt);
+        (trace, gain)
     }
 
     /// The view's settings after the user changed them.
@@ -677,7 +717,22 @@ mod tests {
         view.analyse();
         assert!((view.shown().peak[0] - 0.5).abs() < 0.01);
         assert!(view.spectrum().bars.iter().any(|&b| b > -12.0));
-        let trace = view.scope_trace().len();
-        assert_eq!(trace, 960);
+        let (trace, gain) = view.scope_trace();
+        assert_eq!(trace.len(), 960, "20 ms");
+        assert!(
+            (gain - 1.8).abs() < 0.01,
+            "a peak of 0.5 fills the height: {gain}"
+        );
+        // Longer, then the same tone locked to a clock's beat at 120 BPM:
+        // the last whole sixteenth of a beat.
+        view.settings.scope_length = scope::step(view.settings.scope_length, true);
+        assert_eq!(view.scope_trace().0.len(), 2_400, "50 ms");
+        view.recording = Some(crate::waveform::live::LivePeaks::new(48_000));
+        view.recording.as_mut().unwrap().feed(&tone);
+        view.beats
+            .follow(10.3, 120.0, view.recording.as_ref().unwrap().end_s());
+        view.settings.scope_beat = true;
+        view.settings.scope_length = 0;
+        assert_eq!(view.scope_trace().0.len(), 1_500, "a sixteenth of a beat");
     }
 }

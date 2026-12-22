@@ -456,7 +456,9 @@ fn analysers(
                 t.base,
             );
         }
-        draw_scope(&painter, r, view.scope_trace(), t);
+        let (trace, gain) = view.scope_trace();
+        draw_scope(&painter, r, trace, gain, t);
+        scope_controls(ui, view, r);
     }
     if view.shown().silent() {
         painter.text(
@@ -506,7 +508,7 @@ fn draw_spectrum(painter: &Painter, rect: Rect, spectrum: &Spectrum, t: &Theme) 
 /// The trace, one column per point of width: each column spans the samples
 /// that fall in it, joined to the column before, in the colour of its own
 /// samples' peak ([`Zone::of_level`]).
-fn draw_scope(painter: &Painter, rect: Rect, trace: &[f32], t: &Theme) {
+fn draw_scope(painter: &Painter, rect: Rect, trace: &[f32], gain: f32, t: &Theme) {
     let mid = rect.center().y;
     painter.line_segment(
         [pos2(rect.left(), mid), pos2(rect.right(), mid)],
@@ -516,7 +518,7 @@ fn draw_scope(painter: &Painter, rect: Rect, trace: &[f32], t: &Theme) {
         return;
     }
     let half = rect.height() * 0.5 * 0.95;
-    let y = |x: f32| mid - x.clamp(-1.0, 1.0) * half;
+    let y = |x: f32| mid - (x * gain).clamp(-1.0, 1.0) * half;
     let columns = rect.width().floor().max(1.0) as usize;
     let per = trace.len() as f32 / columns as f32;
     let mut last = trace[0];
@@ -533,6 +535,59 @@ fn draw_scope(painter: &Painter, rect: Rect, trace: &[f32], t: &Theme) {
         let stroke = Stroke::new(1.5, Zone::of_level(peak).colour(t));
         painter.line_segment([pos2(x, y(hi) - 0.5), pos2(x, y(lo) + 0.5)], stroke);
     }
+}
+
+/// The scope's BEAT, − and + in its bottom right corner: BEAT starts the
+/// trace on the master clock's beats, − and + show more or less time.
+fn scope_controls(ui: &mut Ui, view: &mut LiveView, scope: Rect) {
+    let p = toolkit::palette();
+    let settings = view.settings;
+    let beat = tr("BEAT");
+    let widths = [
+        toolkit::button::width(ui, beat, SWITCH_TEXT),
+        SWITCH_HEIGHT,
+        SWITCH_HEIGHT,
+    ];
+    let hints = [
+        if settings.scope_beat {
+            tr("Start the trace on a rising zero crossing again")
+        } else {
+            tr("Start the trace on the master clock's beats")
+        },
+        tr("Show more time"),
+        tr("Show less time"),
+    ];
+    let mut left = scope.right() - widths.iter().map(|w| w + 2.0).sum::<f32>();
+    let top = scope.bottom() - SWITCH_HEIGHT - 2.0;
+    let mut edited = settings;
+    for (i, (text, hint)) in [beat, "−", "+"].into_iter().zip(hints).enumerate() {
+        let place = Rect::from_min_size(pos2(left, top), vec2(widths[i], SWITCH_HEIGHT));
+        left = place.right() + 2.0;
+        let clicked = ui
+            .put(
+                place,
+                toolkit::Button::new(text)
+                    .lit(i == 0 && settings.scope_beat)
+                    .color(p.lit)
+                    .text_size(SWITCH_TEXT)
+                    .size(place.size()),
+            )
+            .on_hover_text(hint)
+            .clicked();
+        if clicked {
+            edited = match i {
+                0 => DeckInput {
+                    scope_beat: !settings.scope_beat,
+                    ..settings
+                },
+                _ => DeckInput {
+                    scope_length: super::scope::step(settings.scope_length, i == 1),
+                    ..settings
+                },
+            };
+        }
+    }
+    view.edit(edited);
 }
 
 /// One of the analysers' switches.

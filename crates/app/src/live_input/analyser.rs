@@ -19,8 +19,9 @@ pub const PEAK_FALL_DB_S: f32 = 24.0;
 pub const RMS_S: f32 = 0.3;
 /// Points of the spectrum's FFT (Hann window).
 pub const FFT_LEN: usize = 4096;
-/// Mono samples kept for the spectrum and the scope.
-pub const HISTORY: usize = 1 << 14;
+/// Mono samples kept for the spectrum and the scope: about 5 s at 48 kHz,
+/// so a scope locked to a bar (`scope::BEATS`) works from about 90 BPM.
+pub const HISTORY: usize = 1 << 18;
 /// The spectrum's bars, 20 Hz to 20 kHz.
 pub const BANDS: usize = 64;
 pub const LOW_HZ: f32 = 20.0;
@@ -32,8 +33,6 @@ pub const BAR_FALL_DB_S: f32 = 60.0;
 /// How long a band's peak holds before it falls, and how fast it falls.
 pub const HOLD_S: f32 = 1.0;
 pub const HOLD_FALL_DB_S: f32 = 15.0;
-/// The scope's width in time.
-pub const SCOPE_S: f32 = 0.02;
 /// How far back the scope looks for its trigger: one period of 20 Hz.
 pub const TRIGGER_S: f32 = 0.05;
 /// Below this the input counts as silent.
@@ -399,7 +398,8 @@ mod tests {
 
     #[test]
     fn the_scope_starts_on_a_rising_zero_crossing_and_stands_still() {
-        let window = (RATE as f32 * SCOPE_S) as usize;
+        let window =
+            super::super::scope::free_window(super::super::scope::DEFAULT_LENGTH, f64::from(RATE));
         let search = (RATE as f32 * TRIGGER_S) as usize;
         let mut firsts = Vec::new();
         for phase in [0.0, 1.0, 2.5, 4.0] {

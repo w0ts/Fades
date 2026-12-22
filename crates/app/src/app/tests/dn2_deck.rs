@@ -671,3 +671,22 @@ fn a_box_deck_s_mixer_channel_has_stems_and_no_key() {
     assert!(h.app.mixer.no_key[0], "no KEY on its channel");
     assert!(!h.app.mixer.no_key[1] && !h.app.mixer.stems_usable[1]);
 }
+
+/// The scope's BEAT (the User, 2026-12-22: "a better scope"): a click
+/// locks its trace to the master clock's beats, kept with the box's view.
+#[test]
+fn the_box_s_scope_locks_to_the_beat_from_its_switch() {
+    let mut h = plugged("dn2-scope-beat");
+    let state = h.app.engine_state();
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
+    h.frame();
+    h.ui_frame();
+    assert!(!h.app.settings.live_input.boxes[0].scope_beat);
+    super::fades_sync::click_text(&mut h, "BEAT");
+    h.ui_frame();
+    h.frame();
+    assert!(
+        h.app.settings.live_input.boxes[0].scope_beat,
+        "locked and kept"
+    );
+}
