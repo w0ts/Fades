@@ -62,9 +62,8 @@ impl Browser {
 
     /// The page in the place of the track list.
     pub(super) fn snapshots_page(&mut self, ui: &mut Ui) {
-        let listed = self.overbridge.listed.clone();
+        // No title line: the left pane already says which list this is.
         let rows = self.listed_rows();
-        page::header(ui, listed.as_deref().unwrap_or("Overbridge"), "", |_| {});
         page::content(ui, |ui| {
             if rows.is_empty() {
                 page::empty(ui, Icon::Elektron, "No snapshots yet", None);

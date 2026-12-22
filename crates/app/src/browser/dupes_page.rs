@@ -93,8 +93,8 @@ fn mark_ink(mark: Mark, plain: Ink) -> Ink {
     }
 }
 
-/// The header's caption: what the search does now.
-fn header_status(running: bool, reading: Option<(usize, usize)>) -> String {
+/// The footer while the search runs: what it does now.
+fn search_status(running: bool, reading: Option<(usize, usize)>) -> String {
     match (running, reading) {
         (true, Some((done, total))) => format!("{} {done} / {total}", tr("Reading files")),
         (true, None) => tr("Searching").to_owned(),
@@ -126,20 +126,20 @@ impl Browser {
     pub(super) fn dupes_page(&mut self, ui: &mut Ui) {
         let running = self.dupes_running();
         let reading = self.dupes_reading();
-        self.dupes_header(ui, running, reading);
+        self.dupes_toolbar(ui, running);
         page::progress_line(ui, reading.filter(|_| running));
         page::content(ui, |ui| self.dupes_content(ui, running));
         let line = match (&self.dupes.found, self.dupes.status.is_empty()) {
             (_, false) => self.dupes.status.clone(),
+            _ if running => search_status(running, reading),
             (Some(found), true) => dupes::summary(found),
             (None, true) => String::new(),
         };
         page::footer(ui, &line, false, |_| {});
     }
 
-    fn dupes_header(&mut self, ui: &mut Ui, running: bool, reading: Option<(usize, usize)>) {
+    fn dupes_toolbar(&mut self, ui: &mut Ui, running: bool) {
         let (mut find, mut all) = (false, false);
-        page::header(ui, "Duplicates", &header_status(running, reading), |_| {});
         let groups = self.dupes.found.as_ref().map_or(0, |f| f.groups.len());
         page::toolbar(
             ui,
@@ -330,9 +330,9 @@ mod tests {
 
     #[test]
     fn the_header_says_what_the_search_does() {
-        assert_eq!(header_status(false, None), "");
-        assert_eq!(header_status(true, None), "Searching");
-        assert_eq!(header_status(true, Some((3, 9))), "Reading files 3 / 9");
+        assert_eq!(search_status(false, None), "");
+        assert_eq!(search_status(true, None), "Searching");
+        assert_eq!(search_status(true, Some((3, 9))), "Reading files 3 / 9");
         let shown: Vec<Then> = CHOICES.into_iter().map(|c| c.0).collect();
         assert_eq!(shown.first(), Some(&Then::Merge), "merging first");
         assert_eq!(shown.last(), Some(&Then::Apart));

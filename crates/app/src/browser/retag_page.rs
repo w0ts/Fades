@@ -40,15 +40,6 @@ fn status_line(status: &str, stopping: bool, counts: &Counts) -> String {
     }
 }
 
-/// The header's caption: what the lookup does now.
-fn header_status(running: bool, stopping: bool) -> &'static str {
-    match (running, stopping) {
-        (true, true) => "Stopping",
-        (true, false) => "Looking up",
-        (false, _) => "",
-    }
-}
-
 /// The tabs, with the review's and the fill's counts.
 fn tagging_tabs(counts: &Counts, fill: Option<usize>, running: bool) -> Vec<Tab<TaggingTab>> {
     vec![
@@ -96,11 +87,10 @@ impl Browser {
         page::footer(ui, &line, false, |_| {});
     }
 
-    /// The title, then a toolbar from the left: the lookup's option, its
-    /// run switch and the way to the keys, near the title on a wide window.
+    /// The toolbar from the left: the lookup's option, its
+    /// run switch and the way to the keys.
     fn tagging_header(&mut self, ui: &mut Ui, running: bool, stopping: bool) {
         let (mut run, mut keys) = (false, false);
-        page::header(ui, "Tagging", header_status(running, stopping), |_| {});
         page::toolbar(
             ui,
             |ui| {
@@ -362,9 +352,6 @@ mod tests {
 
     #[test]
     fn the_header_says_what_the_lookup_does() {
-        assert_eq!(header_status(false, false), "");
-        assert_eq!(header_status(true, false), "Looking up");
-        assert_eq!(header_status(true, true), "Stopping");
         let counts = Counts {
             review: 3,
             ..Counts::default()

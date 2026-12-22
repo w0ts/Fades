@@ -197,8 +197,6 @@ impl UsbExportPage {
         if status.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(200));
         }
-        let caption = status.as_ref().map_or("", |s| tr(s.step.word()));
-        page::header(ui, "Export to USB", caption, |_| {});
         self.toolbar(ui, host, status.is_some());
         page::progress_line(ui, status.as_ref().map(Status::bar));
         page::content(ui, |ui| {
