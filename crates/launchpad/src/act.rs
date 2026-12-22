@@ -24,7 +24,8 @@ pub enum ActKind {
     Transport,
     /// A mixer fader: track, op = `MixParam`, vel = the value 0..127.
     Mix,
-    /// Mute (op 0) or solo (op 1): the whole new mask = note | step << 8.
+    /// Mute (op 0): the whole new mask = note | step << 8. Solo (op 1) is
+    /// never made: it is dropped from the Digitone's live control.
     Mute,
     /// The Record button: vel 1 arm, 0 off.
     Record,

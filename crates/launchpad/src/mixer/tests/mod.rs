@@ -73,9 +73,9 @@ pub(super) fn on_view(m: &types::Mixer, view: View) -> Mixer {
     s
 }
 
-pub(super) fn mask_write(w: Option<Write>) -> (bool, u16) {
+pub(super) fn mask_write(w: Option<Write>) -> u16 {
     match w {
-        Some(Write::Mask { solo, mask }) => (solo, mask),
+        Some(Write::Mask { mask }) => mask,
         other => panic!("not a mask write: {other:?}"),
     }
 }
@@ -109,15 +109,15 @@ fn the_overview_has_a_row_per_thing() {
     assert_eq!(colour(&s, 1, 2), COLOR_UNMUTED);
     assert_eq!(colour(&s, 2, 2), COLOR_MUTED);
     assert_eq!(colour(&s, 7, 2), COLOR_UNMUTED);
-    assert_eq!(colour(&s, 0, 1), COLOR_NOSOLO);
+    assert_eq!(colour(&s, 0, 1), 0, "solo pads: dark without the cue");
+    assert_eq!(colour(&s, 7, 1), 0, "track 16 is in the other bank");
+    s.bank_step(1);
     assert_eq!(
         colour(&s, 7, 1),
-        COLOR_NOSOLO,
-        "track 16 is in the other bank"
+        COLOR_SOLO,
+        "soloed on the panel: blue, read only"
     );
-    s.bank_step(1);
-    assert_eq!(colour(&s, 7, 1), COLOR_SOLO);
-    assert_eq!(colour(&s, 6, 1), COLOR_NOSOLO);
+    assert_eq!(colour(&s, 6, 1), 0);
     assert_eq!(colour(&s, 0, 2), COLOR_UNMUTED);
 }
 
@@ -142,20 +142,25 @@ fn the_overviews_value_rows_open_their_sub_mode() {
 }
 
 #[test]
-fn the_overviews_mute_and_solo_rows_toggle_a_track() {
+fn the_overviews_mute_row_toggles_a_track_and_its_solo_row_never_solos() {
     let mut s = on_view(&mixer(), View::Overview);
-    assert_eq!(mask_write(s.press(1, 2, 0)), (false, 0x0007));
+    assert_eq!(mask_write(s.press(1, 2, 0)), 0x0007);
     assert_eq!(colour(&s, 1, 2), COLOR_MUTED);
-    assert_eq!(mask_write(s.press(0, 2, 0)), (false, 0x0006));
+    assert_eq!(mask_write(s.press(0, 2, 0)), 0x0006);
     assert_eq!(colour(&s, 0, 2), COLOR_UNMUTED);
-    assert_eq!(mask_write(s.press(3, 1, 0)), (true, 0x8008));
-    assert_eq!(colour(&s, 3, 1), COLOR_SOLO);
+    assert!(s.press(3, 1, 0).is_none(), "the solo row: solo_cue_press's");
+    assert_eq!(colour(&s, 3, 1), 0, "no cue on the Digitone: dark");
     for y in 3..8 {
         assert!(s.press(0, y, 0).is_none(), "the value rows open a view");
     }
     assert!(s.press(0, 0, 0).is_none(), "the cue row is cue_press's");
     s.bank_step(1);
-    assert_eq!(mask_write(s.press(7, 1, 0)), (true, 0x0008));
+    assert!(s.press(7, 1, 0).is_none());
+    assert_eq!(
+        colour(&s, 7, 1),
+        COLOR_SOLO,
+        "track 16 soloed on the Digitone's panel: blue, read only"
+    );
 }
 
 #[test]
@@ -176,13 +181,13 @@ fn the_mute_solo_and_cue_screen_shows_16_tracks_in_six_rows() {
             assert_eq!(colour(&s, 3, 5), COLOR_UNMUTED);
             for x in 0..8 {
                 assert_eq!(colour(&s, x, 4), COLOR_UNMUTED);
-                assert_eq!(colour(&s, x, 3), COLOR_NOSOLO);
+                assert_eq!(colour(&s, x, 3), 0, "solo pads: dark without the cue");
                 assert_eq!(colour(&s, x, 1), COLOR_NOCUE);
                 assert_eq!(colour(&s, x, 0), COLOR_NOCUE);
             }
-            assert_eq!(colour(&s, 7, 2), COLOR_SOLO);
-            assert_eq!(colour(&s, 6, 2), COLOR_NOSOLO);
-            assert_eq!(colour(&s, 0, 2), COLOR_NOSOLO);
+            assert_eq!(colour(&s, 7, 2), COLOR_SOLO, "soloed on the panel");
+            assert_eq!(colour(&s, 6, 2), 0);
+            assert_eq!(colour(&s, 0, 2), 0);
         }
     }
 }
@@ -231,12 +236,13 @@ fn scene_buttons() {
     assert_eq!(s.scene_colour(0), COLOR_VOL_DIM);
     assert_eq!(
         (s.scene_colour(5), s.scene_colour(6)),
-        (COLOR_MUTED, COLOR_NOSOLO)
+        (COLOR_MUTED, COLOR_SOLO_NOCUE),
+        "scene 7: the cue's purple, never the solo's blue"
     );
     for idx in 5..8 {
         assert!(s.scene(idx));
         assert_eq!(s.scene_colour(5), COLOR_UNMUTED, "6, 7 and 8 all on");
-        assert_eq!(s.scene_colour(6), COLOR_SOLO);
+        assert_eq!(s.scene_colour(6), COLOR_SOLO_CUE);
         assert_eq!(s.scene_colour(7), COLOR_CUE);
         assert_eq!(s.scene_colour(0), COLOR_VOL_DIM);
     }
@@ -255,25 +261,21 @@ fn scene_buttons() {
 }
 
 #[test]
-fn a_mute_or_solo_pad_toggles_its_track() {
+fn a_mute_pad_toggles_its_track_and_a_solo_pad_never_solos() {
     let mut s = on_view(&mixer(), View::Mute);
-    assert_eq!(mask_write(s.press(1, 5, 0)), (false, 0x0007));
+    assert_eq!(mask_write(s.press(1, 5, 0)), 0x0007);
     assert_eq!(colour(&s, 1, 5), COLOR_MUTED);
-    assert_eq!(mask_write(s.press(0, 5, 0)), (false, 0x0006));
+    assert_eq!(mask_write(s.press(0, 5, 0)), 0x0006);
     assert_eq!(colour(&s, 0, 5), COLOR_UNMUTED);
-    assert_eq!(mask_write(s.press(1, 4, 0)), (false, 0x0206), "track 10");
+    assert_eq!(mask_write(s.press(1, 4, 0)), 0x0206, "track 10");
     assert_eq!(colour(&s, 1, 4), COLOR_MUTED);
-    assert_eq!(mask_write(s.press(7, 2, 0)), (true, 0x0000), "track 16");
-    assert_eq!(colour(&s, 7, 2), COLOR_NOSOLO);
-    assert_eq!(mask_write(s.press(0, 3, 0)), (true, 0x0001));
-    assert_eq!(colour(&s, 0, 3), COLOR_SOLO);
+    assert!(s.press(7, 2, 0).is_none(), "solo 9-16: never a solo");
+    assert_eq!(colour(&s, 7, 2), COLOR_SOLO, "track 16 soloed on the panel");
+    assert!(s.press(0, 3, 0).is_none(), "solo 1-8: never a solo");
+    assert_eq!(colour(&s, 0, 3), 0, "no cue on the Digitone: dark");
     s.scene(6);
     s.bank_step(1);
-    assert_eq!(
-        mask_write(s.press(0, 5, 0)),
-        (false, 0x0207),
-        "still track 1"
-    );
+    assert_eq!(mask_write(s.press(0, 5, 0)), 0x0207, "still track 1");
     for y in [6, 7, 1, 0] {
         assert!(s.press(0, y, 0).is_none());
     }
@@ -282,22 +284,19 @@ fn a_mute_or_solo_pad_toggles_its_track() {
 #[test]
 fn a_unit_that_says_its_masks_and_a_toggle_by_track() {
     let mut s = Mixer::new();
-    assert!(s.toggle(2, false, 100).is_none(), "masks unknown");
-    assert!(!s.muted(2) && !s.soloed(2));
+    assert!(s.toggle(2, 100).is_none(), "masks unknown");
+    assert!(!s.muted(2) && !s.soloed(2) && s.solo_mask() == 0);
     s.set_masks(0x5, 0x2);
     assert!(!s.have(), "the faders stay unknown");
     assert!(s.muted(0) && !s.muted(1) && s.muted(2) && s.soloed(1));
-    assert_eq!(mask_write(s.toggle(1, false, 100)), (false, 0x7));
+    assert_eq!(s.solo_mask(), 0x2, "read only");
+    assert_eq!(mask_write(s.toggle(1, 100)), 0x7);
     assert!(s.muted(1));
     s.set_masks(0x7, 0x2);
     assert!(s.muted(1));
     s.set_masks(0x5, 0x2);
     assert!(!s.muted(1), "taken at once: no hold");
-    assert_eq!(mask_write(s.toggle(3, true, 1000)), (true, 0xA));
-    assert!(s.soloed(3) && s.soloed(1));
-    assert_eq!(mask_write(s.toggle(3, true, 1000)), (true, 0x2));
-    assert!(!s.soloed(3));
-    assert!(s.toggle(16, false, 1000).is_none(), "past the 16 tracks");
+    assert!(s.toggle(16, 1000).is_none(), "past the 16 tracks");
     let m = types::Mixer {
         mute: 0x8,
         ..types::Mixer::default()
@@ -315,14 +314,11 @@ fn a_write_becomes_its_act() {
     }
     .act();
     assert_eq!((a.kind, a.track, a.op, a.vel), (ActKind::Mix, 3, 1, 90));
-    let a = Write::Mask {
-        solo: true,
-        mask: 0x8102,
-    }
-    .act();
+    let a = Write::Mask { mask: 0x8102 }.act();
     assert_eq!(
         (a.kind, a.op, a.note, a.step),
-        (ActKind::Mute, 1, 0x02, 0x81)
+        (ActKind::Mute, 0, 0x02, 0x81),
+        "mute (op 0): a solo (op 1) is never made"
     );
     let a = Write::Cue {
         mask: 0x0100,

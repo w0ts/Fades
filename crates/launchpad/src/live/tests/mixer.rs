@@ -181,7 +181,10 @@ fn setting_a_mixer_value_the_mute_mask_and_erase() {
     assert!(d.mixer_set(12, 0, MixParam::Vol, 128).is_none());
     let m = d.mute_set(13, 0, 0x8005).unwrap();
     assert_eq!(cmd_args(&m), [CMD_MUTE_SET, 0, 0x80, 0x05]);
-    assert_eq!(cmd_args(&d.mute_set(14, 1, 0).unwrap())[1..], [1, 0, 0]);
+    assert!(
+        d.mute_set(14, 1, 0).is_none() && d.mute_set(14, 1, 1).is_none(),
+        "solo (which 1) is never sent"
+    );
     assert!(d.mute_set(15, 2, 1).is_none());
     assert_eq!(
         cmd_args(&d.erase(17, 1 << 5).unwrap()),
@@ -210,6 +213,29 @@ fn the_mixer_writes_stop_on_a_build_without_them_but_not_on_one_that_has_them() 
     assert!(d.mix_set_ok() && d.mix_set_refused == 2 && d.is_live());
     reply_to(&mut d, s, CMD_MIXER_SET, 0, &[]);
     assert!(d.mix_set_ok() && d.mix_set_refused == 2);
+}
+
+/// A refused MUTE SET (status 2: the Digitone refuses SOLO from 2026-12-22;
+/// Jank and Fades never send it, but any refused MUTE SET) is counted once
+/// and never sent again by itself: the polls after it carry no MUTE SET.
+#[test]
+fn a_refused_mute_set_is_counted_once_and_not_retried() {
+    let mut d = live(0);
+    status_of_protocol(&mut d, 14);
+    let _ = d.mute_set(10, 0, 1).unwrap();
+    let s = d.seq;
+    reply_to(&mut d, s, CMD_MUTE_SET, 2, &[]);
+    assert!(d.mix_set_ok() && d.mix_set_refused == 1 && d.is_live());
+    for t in (20..5000).step_by(10) {
+        if let Some(m) = d.poll(t) {
+            assert_ne!(
+                cmd_args(&m).first(),
+                Some(&CMD_MUTE_SET),
+                "no retry at {t} ms"
+            );
+        }
+    }
+    assert_eq!(d.mix_set_refused, 1);
 }
 
 #[test]

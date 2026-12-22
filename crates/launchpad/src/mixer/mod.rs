@@ -125,11 +125,23 @@ pub enum Write {
         param: MixParam,
         value: u8,
     },
-    /// MUTE SET: the whole new mute (or solo) mask, bit t = track t.
-    Mask { solo: bool, mask: u16 },
+    /// MUTE SET: the whole new mute mask, bit t = track t. Never a solo
+    /// mask: the Launchpad does not solo the Digitone.
+    Mask { mask: u16 },
     /// The whole new cue mask (bit t = track t), mode 0 off, 1 dim, 2
     /// bright.
     Cue { mask: u16, mode: u8 },
+}
+
+/// What a solo pad press does (`Mixer::solo_cue_press`): it cues, or the
+/// Digitone's cue is not there and nothing goes out. Never a solo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoloPad {
+    /// The track's cue toggled: the whole new cue mask.
+    Cue(Write),
+    /// No cue on the Digitone now (no protocol 14 status, or its cue
+    /// stream lost): nothing is written.
+    NotReady,
 }
 
 impl Write {
@@ -145,8 +157,7 @@ impl Write {
                 op: param as u8,
                 ..Act::new(ActKind::Mix, track, 0)
             },
-            Self::Mask { solo, mask } => Act {
-                op: u8::from(solo),
+            Self::Mask { mask } => Act {
                 step: (mask >> 8) as u8,
                 ..Act::new(ActKind::Mute, 0, mask as u8)
             },

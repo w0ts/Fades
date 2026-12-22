@@ -202,11 +202,13 @@ impl Live {
         self.send_live(now_ms, ok, CMD_MIXER_SET, &[track, param as u8, value])
     }
 
-    /// MUTE SET: `which` 0 the mute mask, 1 the solo mask (bit t: track
-    /// t + 1), the whole mask.
+    /// MUTE SET: `which` 0 the mute mask (bit t: track t + 1), the whole
+    /// mask. `which` 1, the solo mask, is never sent: solo is dropped from
+    /// the Digitone's live control, which refuses it (status 2). A refused
+    /// MUTE SET is counted once and never sent again by itself.
     pub fn mute_set(&mut self, now_ms: u32, which: u8, mask: u16) -> Option<Vec<u8>> {
         let [hi, lo] = be(mask);
-        let ok = self.mix_set_ok && which <= 1;
+        let ok = self.mix_set_ok && which == 0;
         self.send_live(now_ms, ok, CMD_MUTE_SET, &[which, hi, lo])
     }
 

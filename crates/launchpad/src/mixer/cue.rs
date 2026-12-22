@@ -1,13 +1,16 @@
 //! The track cue: a tap pair on a cue pad toggles a track's cue; local,
 //! until the Digitone says it has its own. Several tracks may be cued (a
 //! Digitone that refuses several: one at a time). With the Digitone's cue
-//! the solo pads cue too, at one press.
+//! the solo pads cue too, at one press; without it they do nothing. They
+//! never solo: solo is dropped from the Digitone's live control (the User,
+//! 2026-12-22: the pads fell back to solo while its cue was lost, were
+//! pressed as cue, and the soloed tracks silenced all the others).
 
 use crate::live::types::{CUE_DIM, CUE_OFF, TRACKS};
 
 use super::{
     COLUMNS, CUE_HOLD_MS, CUE_ROW, CUE_TAP_MS, CueWidth, MUTE_SOLO_ROWS, Mixer, OVERVIEW_SOLO_ROW,
-    PAD_ROWS, View, Write, msc_group, row_from_top,
+    PAD_ROWS, SoloPad, View, Write, msc_group, row_from_top,
 };
 
 impl Mixer {
@@ -64,17 +67,21 @@ impl Mixer {
     }
 
     /// A solo pad (the overview's solo row, the mute / solo / cue screen's
-    /// solo rows) with the Digitone's track cue: one press toggles that
-    /// track's cue, and the pad no longer solos. `None` for any other pad,
-    /// and without the Digitone's cue (then the pad solos, `press`).
-    pub fn solo_cue_press(&mut self, x: u8, y: u8, now_ms: u32) -> Option<Write> {
+    /// solo rows) pressed: with the Digitone's track cue one press toggles
+    /// that track's cue (`SoloPad::Cue`); without it nothing is written
+    /// (`SoloPad::NotReady`). Never a solo. `None` for any other pad.
+    pub fn solo_cue_press(&mut self, x: u8, y: u8, now_ms: u32) -> Option<SoloPad> {
         let overview_row =
             self.view == View::Overview && y < PAD_ROWS && row_from_top(y) == OVERVIEW_SOLO_ROW;
         let screen_row = self.view.is_mute_solo() && y < MUTE_SOLO_ROWS && msc_group(y) == 1;
-        if !self.cue_unit || x >= COLUMNS || !(overview_row || screen_row) {
+        if x >= COLUMNS || !(overview_row || screen_row) {
             return None;
         }
+        if !self.cue_unit {
+            return Some(SoloPad::NotReady);
+        }
         self.cue_toggle(self.pad_track(x, y), now_ms)
+            .map(SoloPad::Cue)
     }
 
     /// The Digitone refused a cue of several tracks (`single`): one track

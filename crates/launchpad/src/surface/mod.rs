@@ -16,8 +16,8 @@
 //!
 //! The scene buttons: 3 grid speed, 4 Delete (held: the Digitone erases
 //! as its playhead passes), 5 start / stop, 6 Mute (held: a track pad
-//! mutes), 7 Solo (with the Digitone's track cue: held, a track pad
-//! cues; a tap solos), 8 Record (a tap arms; held, it clears the track).
+//! mutes), 7 Cue (held, a track pad cues; a tap alone does nothing: solo
+//! is dropped from the Digitone's live control), 8 Record (a tap arms; held, it clears the track).
 
 mod consts;
 mod cue;
@@ -197,11 +197,11 @@ pub struct Surface {
     /// The masks come from `set_masks`, not from MIXER reads.
     masks_own: bool,
     mute_on: bool,
-    /// Scene 7 held as the cue (the Digitone has the track cue).
+    /// Scene 7 held: the track pads cue.
     cue_on: bool,
-    /// ... and a track pad was pressed while it was: no solo at the
-    /// release.
-    cue_used: bool,
+    /// The Digitone's solo mask as last reported: a new bit says SOLO ON
+    /// THE DN2 once.
+    solo_seen: u32,
     grid: Grid,
     /// Delete held: the track the Digitone erases.
     erase: Option<u8>,
@@ -280,7 +280,7 @@ impl Surface {
             masks_own: false,
             mute_on: false,
             cue_on: false,
-            cue_used: false,
+            solo_seen: 0,
             grid: Grid {
                 value: GRID_OTHER,
                 ok: true,

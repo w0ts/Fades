@@ -30,8 +30,8 @@ impl Mixer {
     /// its view is shown, its third otherwise; mute, solo and cue bright
     /// while their screen is shown; 0 for a button with no job.
     pub fn scene_colour(&self, idx: u8) -> u8 {
-        if self.cue_unit && View::from_scene(idx) == Some(View::Solo) {
-            return solo_cue_colour(self.view.is_mute_solo()); // its pads cue
+        if View::from_scene(idx) == Some(View::Solo) {
+            return solo_cue_colour(self.view.is_mute_solo()); // its pads cue (never solo)
         }
         scene_colour(self.view, idx)
     }
@@ -95,12 +95,20 @@ impl Mixer {
         }
     }
 
-    /// A solo pad: blue as solo, purple when it cues (the Digitone's cue).
+    /// A solo pad: it cues, never solos. Purple with the Digitone's cue
+    /// (full when cued), dark without it; a track soloed on the Digitone's
+    /// own panel blue, read only, unless cued.
     fn solo_pad(&self, track: u8) -> u8 {
-        if self.cue_unit {
-            return solo_cue_colour(self.cued(track));
+        if self.cue_unit && self.cued(track) {
+            return solo_cue_colour(true);
         }
-        mute_solo_colour(self.soloed_bit(track), true)
+        if self.soloed_bit(track) {
+            return mute_solo_colour(true, true);
+        }
+        if self.cue_unit {
+            return solo_cue_colour(false);
+        }
+        0
     }
 
     fn muted_bit(&self, track: u8) -> bool {

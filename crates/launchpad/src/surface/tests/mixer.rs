@@ -4,8 +4,8 @@ use super::*;
 use crate::live::types::{CUE_BRIGHT, CUE_DIM, Live7, MixParam, Mixer as MixerAnswer};
 use crate::lpx::frame::PAD0;
 use crate::mixer::{
-    COLOR_BUTTON, COLOR_BUTTON_DIM, COLOR_MUTED, COLOR_NOCUE, COLOR_NOSOLO, COLOR_PAN,
-    COLOR_PAN_DIM, COLOR_SEND, COLOR_SEND_DIM, COLOR_UNMUTED, COLOR_VOL, COLOR_VOL_DIM, View,
+    COLOR_BUTTON, COLOR_BUTTON_DIM, COLOR_MUTED, COLOR_NOCUE, COLOR_PAN, COLOR_PAN_DIM, COLOR_SEND,
+    COLOR_SEND_DIM, COLOR_SOLO_NOCUE, COLOR_UNMUTED, COLOR_VOL, COLOR_VOL_DIM, View,
 };
 
 const NAMES: [&str; 8] = [
@@ -64,7 +64,7 @@ fn capture_enters_the_mixer_and_the_buttons_follow() {
     assert_eq!(top_colour(&s, TOP_NOTE), COLOR_MODE_DIM);
     let scenes: Vec<u8> = (0..8).map(|i| side_colour(&s, i)).collect();
     assert_eq!(&scenes[..3], [COLOR_VOL_DIM, COLOR_PAN_DIM, COLOR_SEND_DIM]);
-    assert_eq!(&scenes[5..], [COLOR_MUTED, COLOR_NOSOLO, COLOR_NOCUE]);
+    assert_eq!(&scenes[5..], [COLOR_MUTED, COLOR_SOLO_NOCUE, COLOR_NOCUE]);
     acts(&mut s, top(TOP_NOTE, 127));
     s.tick(100);
     acts(&mut s, top(TOP_NOTE, 0));
@@ -107,7 +107,7 @@ fn the_mixer_opens_on_the_overview() {
         }
         let mute = if x == 0 { COLOR_MUTED } else { COLOR_UNMUTED };
         assert_eq!(pad_at(&f, x, 2), mute);
-        assert_eq!(pad_at(&f, x, 1), COLOR_NOSOLO);
+        assert_eq!(pad_at(&f, x, 1), 0, "solo pads: dark without the cue");
         assert_eq!(pad_at(&f, x, 0), COLOR_NOCUE);
     }
     for (i, name) in (0u8..5).zip(NAMES) {
@@ -169,15 +169,15 @@ fn the_cue_pads_follow_the_digitones_cue() {
 }
 
 #[test]
-fn the_overviews_mute_and_solo_rows_toggle_tracks_and_row_8_cues() {
+fn the_overviews_mute_row_toggles_tracks_its_solo_row_never_solos_and_row_8_cues() {
     let mut s = mixer_open();
     let a = act(&mut s, pad(2, 2, 100)).unwrap();
     assert_eq!((a.kind, a.op, a.note), (ActKind::Mute, 0, 0x05));
     assert_eq!(s.mix.view(), View::Overview);
     let a = act(&mut s, pad(0, 2, 100)).unwrap();
     assert_eq!((a.kind, a.op, a.note), (ActKind::Mute, 0, 0x04));
-    let a = act(&mut s, pad(1, 1, 100)).unwrap();
-    assert_eq!((a.kind, a.op, a.note), (ActKind::Mute, 1, 0x02));
+    empty(&acts(&mut s, pad(1, 1, 100)));
+    assert_eq!(msg(&mut s), "CUE NOT READY");
     let a = double_tap(&mut s, 3, 0)[0];
     assert_eq!((a.kind, a.note, a.step), (ActKind::Cue, 0x08, 0));
     assert_eq!(msg(&mut s), "CUE TRACK 4");
@@ -275,11 +275,8 @@ fn the_faders_follow_the_digitone_and_a_tap_writes() {
     let a = act(&mut s, pad(2, 5, 100)).unwrap();
     assert_eq!((a.kind, a.op, a.note, a.step), (ActKind::Mute, 0, 0x05, 0));
     acts(&mut s, side(6, 127));
-    let a = act(&mut s, pad(7, 2, 100)).unwrap();
-    assert_eq!(
-        (a.kind, a.op, a.note, a.step),
-        (ActKind::Mute, 1, 0x00, 0x80)
-    );
+    empty(&acts(&mut s, pad(7, 2, 100)));
+    assert_eq!(msg(&mut s), "CUE NOT READY", "solo 9-16: never a solo");
     empty(&acts(&mut s, pad(0, 6, 100)));
     acts(&mut s, side(7, 127));
     assert_eq!(s.mix.view(), View::Cue);

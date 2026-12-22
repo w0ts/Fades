@@ -1,13 +1,16 @@
-//! The mixer page's pads, Mute and Solo (scenes 6, 7) and the grid speed
-//! (scene 3).
+//! The mixer page's pads, Mute (scene 6) and the grid speed (scene 3).
+//! Solo is never written: scene 7 is the cue (`super::cue`), the mixer's
+//! solo pads cue or do nothing; a solo set on the Digitone's own panel is
+//! said once (SOLO ON THE DN2) and shown blue on those pads.
 
 use super::{GRID_16, GRID_NAMES, Mode, Surface, byte};
 use crate::act::{Act, ActKind};
 use crate::live::types;
 use crate::lpx::frame::Ev;
+use crate::mixer::SoloPad;
 
 impl Surface {
-    /// A pad of the mixer: mute / solo write at the press; a fader pad
+    /// A pad of the mixer: mute writes at the press, a solo pad cues; a fader pad
     /// is held and its release starts the slow fader. An overview row
     /// opens its view. Without live control it says why, without the
     /// Digitone's mixer writes MIXER READ ONLY.
@@ -36,10 +39,17 @@ impl Surface {
             self.say_why_not();
             return;
         }
-        if let Some(w) = self.mix.solo_cue_press(ev.col, ev.row, self.now_ms) {
-            self.say_cue(self.mix.pad_track(ev.col, ev.row)); // a solo pad that cues
-            out.push(w.act());
-            return;
+        match self.mix.solo_cue_press(ev.col, ev.row, self.now_ms) {
+            Some(SoloPad::Cue(w)) => {
+                self.say_cue(self.mix.pad_track(ev.col, ev.row)); // a solo pad cues
+                out.push(w.act());
+                return;
+            }
+            Some(SoloPad::NotReady) => {
+                self.say("CUE NOT READY"); // never a solo
+                return;
+            }
+            None => {}
         }
         if !self.mix_writes {
             if self.why_due() {
@@ -52,10 +62,10 @@ impl Surface {
         }
     }
 
-    /// Track `t`'s mute (or `solo`) toggled: the whole new mask goes out;
-    /// says what it did. Without the masks the Digitone last said nothing
-    /// is written (the whole mask would clobber the other tracks').
-    pub(super) fn mask_toggle(&mut self, t: u8, solo: bool, out: &mut Vec<Act>) {
+    /// Track `t`'s mute toggled: the whole new mask goes out; says what it
+    /// did. Without the masks the Digitone last said nothing is written
+    /// (the whole mask would clobber the other tracks').
+    pub(super) fn mask_toggle(&mut self, t: u8, out: &mut Vec<Act>) {
         if !self.is_live() {
             self.say_why_not();
             return;
@@ -66,19 +76,14 @@ impl Surface {
             }
             return;
         }
-        let Some(w) = self.mix.toggle(t, solo, self.now_ms) else {
+        let Some(w) = self.mix.toggle(t, self.now_ms) else {
             if self.why_due() {
                 self.say("DN2 NOT READY");
             }
             return;
         };
-        let (word, on) = if solo {
-            ("SOLO", self.mix.soloed(t))
-        } else {
-            ("MUTE", self.mix.muted(t))
-        };
-        let un = if on { "" } else { "UN" };
-        self.say(&format!("{un}{word} TRACK {}", u32::from(t) + 1));
+        let un = if self.mix.muted(t) { "" } else { "UN" };
+        self.say(&format!("{un}MUTE TRACK {}", u32::from(t) + 1));
         out.push(w.act());
     }
 
@@ -160,9 +165,16 @@ impl Surface {
         self.mode == Mode::Mixer && self.is_live()
     }
 
-    /// The Digitone's MIXER answer.
+    /// The Digitone's MIXER answer. A solo bit that was not there (set on
+    /// the Digitone's own panel: the Launchpad never solos it) is said
+    /// once, SOLO ON THE DN2.
     pub fn on_mixer(&mut self, m: &types::Mixer) {
         self.mix.on_mixer(m, self.now_ms);
+        let solo = self.mix.solo_mask();
+        if solo & !self.solo_seen != 0 {
+            self.say("SOLO ON THE DN2");
+        }
+        self.solo_seen = solo;
     }
 
     /// The Digitone takes mixer writes (else MIXER READ ONLY).

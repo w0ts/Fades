@@ -172,7 +172,7 @@ fn the_buttons_are_lit() {
         PINK_THIRD,
         GREEN_THIRD,
         COLOR_MUTE_DIM,
-        COLOR_SOLO_DIM,
+        COLOR_CUE_DIM,
         RED_THIRD,
     ];
     for (i, c) in want.into_iter().enumerate() {

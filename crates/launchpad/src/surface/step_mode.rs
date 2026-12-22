@@ -70,7 +70,7 @@ impl Surface {
             return false;
         }
         if let Some(t) = self.step.pad_track(ev.col, ev.row) {
-            self.mask_toggle(t, false, out);
+            self.mask_toggle(t, out);
         }
         true
     }

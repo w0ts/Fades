@@ -5,8 +5,8 @@ use crate::live::types::{self, TRACKS};
 
 use super::views::{set_value, value};
 use super::{
-    COLUMNS, HOLD_MS, Held, MUTE_SOLO_ROWS, Mixer, OVERVIEW_MUTE_ROW, OVERVIEW_SOLO_ROW, PAD_ROWS,
-    View, Write, msc_group, row_from_top,
+    COLUMNS, HOLD_MS, Held, MUTE_SOLO_ROWS, Mixer, OVERVIEW_MUTE_ROW, PAD_ROWS, View, Write,
+    msc_group, row_from_top,
 };
 
 impl Mixer {
@@ -62,25 +62,30 @@ impl Mixer {
         self.masks && track < 32 && (self.m.solo >> track) & 1 != 0
     }
 
-    /// One track's mute (or solo) toggled from a button: the whole new
-    /// mask, the local copy changed at once. `None` while the masks are
-    /// not known (the whole mask would clobber the others) or past the
-    /// last track.
-    pub fn toggle(&mut self, track: u8, solo: bool, now_ms: u32) -> Option<Write> {
+    /// The solo mask as last known (0 before the masks): read only, the
+    /// Digitone's own panel sets it.
+    pub fn solo_mask(&self) -> u32 {
+        if self.masks { self.m.solo } else { 0 }
+    }
+
+    /// One track's mute toggled from a button: the whole new mask, the
+    /// local copy changed at once. `None` while the masks are not known
+    /// (the whole mask would clobber the others) or past the last track.
+    pub fn toggle(&mut self, track: u8, now_ms: u32) -> Option<Write> {
         if !self.masks || usize::from(track) >= TRACKS {
             return None;
         }
-        let w = self.toggle_mask(track, solo);
+        let w = self.toggle_mute(track);
         self.held = Some(now_ms);
         Some(w)
     }
 
-    /// A pad (x 0..7, y 0..7 from the bottom) pressed. Mute / solo pads
-    /// toggle their track: the write, the local copy changed at once. A
-    /// fader pad is only held: `None`, the write comes at its release.
-    /// `None` too before the Digitone's first answer, and for an overview
-    /// pad that opens a view (`open`), a cue pad (`cue_press`) and a solo
-    /// pad that cues (`solo_cue_press`).
+    /// A pad (x 0..7, y 0..7 from the bottom) pressed. Mute pads toggle
+    /// their track: the write, the local copy changed at once. A fader pad
+    /// is only held: `None`, the write comes at its release. `None` too
+    /// before the Digitone's first answer, and for an overview pad that
+    /// opens a view (`open`), a cue pad (`cue_press`) and a solo pad: it
+    /// cues or does nothing (`solo_cue_press`), it never solos.
     pub fn press(&mut self, x: u8, y: u8, now_ms: u32) -> Option<Write> {
         if !self.have || x >= COLUMNS || y >= PAD_ROWS {
             return None;
@@ -89,17 +94,16 @@ impl Mixer {
         let w = match self.view {
             View::Overview => {
                 let r = row_from_top(y);
-                if r != OVERVIEW_MUTE_ROW && (r != OVERVIEW_SOLO_ROW || self.cue_unit) {
-                    return None; // (the solo row cues with the Digitone's cue: solo_cue_press)
+                if r != OVERVIEW_MUTE_ROW {
+                    return None; // (the solo row: solo_cue_press)
                 }
-                self.toggle_mask(track, r == OVERVIEW_SOLO_ROW)
+                self.toggle_mute(track)
             }
             v if v.is_mute_solo() => {
-                if y >= MUTE_SOLO_ROWS || msc_group(y) == 2 || (msc_group(y) == 1 && self.cue_unit)
-                {
+                if y >= MUTE_SOLO_ROWS || msc_group(y) != 0 {
                     return None;
                 }
-                self.toggle_mask(track, msc_group(y) == 1)
+                self.toggle_mute(track)
             }
             view => {
                 self.hold[usize::from(x)] = Some(Held {
@@ -115,17 +119,11 @@ impl Mixer {
         Some(w)
     }
 
-    /// Mute or solo of a track toggled: the whole new mask.
-    fn toggle_mask(&mut self, track: u8, solo: bool) -> Write {
-        let mask = if solo {
-            &mut self.m.solo
-        } else {
-            &mut self.m.mute
-        };
-        *mask ^= 1 << track;
+    /// The mute of a track toggled: the whole new mask.
+    fn toggle_mute(&mut self, track: u8) -> Write {
+        self.m.mute ^= 1 << track;
         Write::Mask {
-            solo,
-            mask: *mask as u16,
+            mask: self.m.mute as u16,
         }
     }
 }

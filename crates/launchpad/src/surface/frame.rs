@@ -7,11 +7,11 @@ use super::{
     COLOR_CUSTOM_DRUM_DIM, COLOR_CUSTOM_MELODIC, COLOR_CUSTOM_MELODIC_DIM, COLOR_FOLLOW_OFF,
     COLOR_FOLLOW_ON, COLOR_GRID, COLOR_GRID_DIM, COLOR_MODE, COLOR_MODE_DIM, COLOR_MUTE,
     COLOR_MUTE_DIM, COLOR_MUTED_CURRENT, COLOR_MUTED_PAD, COLOR_PALETTE_OFF, COLOR_PALETTE_ON,
-    COLOR_SOLO, COLOR_SOLO_DIM, COLOR_TRACK_CURRENT, COLOR_TRACK_IDLE, COLOR_TRACK_PLAYING,
-    COLOR_TRIG_CURRENT, COLOR_TRIG_IDLE, GREEN, GREEN_THIRD, GRID_FLASH_MS, Mode, PADS, PINK,
-    PINK_THIRD, RED, RED_THIRD, SELECT_MS, SIDE_DELETE, SIDE_GRID, SIDE_MUTE, SIDE_RECORD,
-    SIDE_SOLO, SIDE_START_STOP, Surface, TOP_CAPTURE, TOP_CUSTOM, TOP_DOWN, TOP_LEFT, TOP_NOTE,
-    TOP_RIGHT, TOP_SESSION, TOP_UP, TRACK_ROWS, TrackPads, within,
+    COLOR_TRACK_CURRENT, COLOR_TRACK_IDLE, COLOR_TRACK_PLAYING, COLOR_TRIG_CURRENT,
+    COLOR_TRIG_IDLE, GREEN, GREEN_THIRD, GRID_FLASH_MS, Mode, PADS, PINK, PINK_THIRD, RED,
+    RED_THIRD, SELECT_MS, SIDE_DELETE, SIDE_GRID, SIDE_MUTE, SIDE_RECORD, SIDE_SOLO,
+    SIDE_START_STOP, Surface, TOP_CAPTURE, TOP_CUSTOM, TOP_DOWN, TOP_LEFT, TOP_NOTE, TOP_RIGHT,
+    TOP_SESSION, TOP_UP, TRACK_ROWS, TrackPads, within,
 };
 use crate::act::played;
 use crate::lpx::frame::{Frame, SIDE0, TOP0};
@@ -188,16 +188,8 @@ impl Surface {
         }
         let mute = on_off(self.mute_on, COLOR_MUTE, COLOR_MUTE_DIM);
         set(f, side(SIDE_MUTE), mute);
-        let solo = if self.cue_gesture() {
-            on_off(self.mix.cue_mask() != 0, COLOR_CUE, COLOR_CUE_DIM)
-        } else {
-            on_off(
-                self.mix.soloed(self.notes.track),
-                COLOR_SOLO,
-                COLOR_SOLO_DIM,
-            )
-        };
-        set(f, side(SIDE_SOLO), solo);
+        let cued = self.mix.cue_unit() && self.mix.cue_mask() != 0; // (scene 7 is the cue, never solo)
+        set(f, side(SIDE_SOLO), on_off(cued, COLOR_CUE, COLOR_CUE_DIM));
         if self.rec.ok {
             let rec = on_off(self.rec.on, RED, RED_THIRD);
             set(f, side(SIDE_RECORD), rec);

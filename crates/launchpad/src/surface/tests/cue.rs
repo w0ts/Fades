@@ -1,5 +1,6 @@
 //! Scene 7 as the Digitone's track cue (held + a track pad), its tap
-//! still Solo; the mixer's solo pads as cue pads.
+//! nothing; the mixer's solo pads as cue pads. Never a solo (the User,
+//! 2026-12-22: solo is dropped from the Digitone's live control).
 
 use super::*;
 use crate::live::types::{CUE_DIM, CUE_OFF, Live7, Mixer as MixerAnswer};
@@ -33,7 +34,7 @@ fn the_cue_colours_are_the_purple_pair() {
 }
 
 #[test]
-fn scene_7_held_cues_note_mode_track_pads_and_a_tap_still_solos() {
+fn scene_7_held_cues_note_mode_track_pads_and_a_tap_never_solos() {
     let mut s = with_cue(0);
     assert_eq!(side_colour(&s, SIDE_SOLO), COLOR_CUE_DIM);
     empty(&acts(&mut s, side(SIDE_SOLO, 127)));
@@ -50,7 +51,7 @@ fn scene_7_held_cues_note_mode_track_pads_and_a_tap_still_solos() {
     assert_eq!(msg(&mut s), "UNCUE TRACK 3");
     acts(&mut s, pad(2, 1, 0));
     empty(&acts(&mut s, side(SIDE_SOLO, 0)));
-    assert!(!s.cue_on, "a track pad was pressed: no solo");
+    assert!(!s.cue_on);
     assert_eq!(side_colour(&s, SIDE_SOLO), COLOR_CUE);
     assert_ne!(
         colour(&s, 1, 0),
@@ -58,9 +59,8 @@ fn scene_7_held_cues_note_mode_track_pads_and_a_tap_still_solos() {
         "not held: the track pads are gone"
     );
     empty(&acts(&mut s, side(SIDE_SOLO, 127)));
-    let a = act(&mut s, side(SIDE_SOLO, 0)).unwrap();
-    assert_eq!((a.kind, a.op, a.note), (ActKind::Mute, 1, 0x01));
-    assert_eq!(msg(&mut s), "SOLO TRACK 1");
+    empty(&acts(&mut s, side(SIDE_SOLO, 0)));
+    assert_eq!(msg(&mut s), "", "a tap alone: nothing, no solo");
 }
 
 #[test]
@@ -81,14 +81,85 @@ fn scene_7_held_cues_the_drum_step_modes_track_pads() {
 }
 
 #[test]
-fn without_the_digitones_cue_scene_7_is_solo_at_the_press() {
+fn without_the_digitones_cue_scene_7_says_cue_not_ready_and_never_solos() {
     let mut s = fresh();
     s.tick(4000);
     s.on_mixer(&MixerAnswer::default());
-    assert_eq!(side_colour(&s, SIDE_SOLO), COLOR_SOLO_DIM);
-    let a = act(&mut s, side(SIDE_SOLO, 127)).unwrap();
-    assert_eq!((a.kind, a.op), (ActKind::Mute, 1));
-    assert!(!s.cue_on);
+    msg(&mut s);
+    assert_eq!(side_colour(&s, SIDE_SOLO), COLOR_CUE_DIM);
+    empty(&acts(&mut s, side(SIDE_SOLO, 127)));
+    assert!(s.cue_on);
+    empty(&acts(&mut s, pad(2, 1, 127)));
+    assert_eq!(msg(&mut s), "CUE NOT READY");
+    acts(&mut s, pad(2, 1, 0));
+    empty(&acts(&mut s, side(SIDE_SOLO, 0)));
+    empty(&acts(&mut s, side(SIDE_SOLO, 127)));
+    empty(&acts(&mut s, side(SIDE_SOLO, 0)));
+    assert!(!s.mix.soloed(0));
+}
+
+#[test]
+fn the_cue_lost_the_mixers_solo_pads_say_cue_not_ready_and_never_solo() {
+    let mut s = with_cue(0x0002);
+    acts(&mut s, top(TOP_CAPTURE, 127));
+    assert_eq!(colour(&s, 1, 1), COLOR_SOLO_CUE);
+    s.on_live7(&Live7::default()); // the cue stream lost (no protocol 14 status)
+    msg(&mut s);
+    assert_eq!((colour(&s, 1, 1), colour(&s, 2, 1)), (0, 0), "dark");
+    for x in 0..8 {
+        empty(&acts(&mut s, pad(x, 1, 127)));
+        assert_eq!(msg(&mut s), "CUE NOT READY");
+        acts(&mut s, pad(x, 1, 0));
+    }
+    acts(&mut s, side(SIDE_SOLO, 127)); // the mute / solo / cue screen
+    assert_eq!(side_colour(&s, SIDE_SOLO), COLOR_SOLO_CUE);
+    empty(&acts(&mut s, pad(0, 3, 127)));
+    assert_eq!(msg(&mut s), "CUE NOT READY");
+    let a = act(&mut s, pad(2, 5, 127)).unwrap();
+    assert_eq!((a.kind, a.op), (ActKind::Mute, 0), "mute still goes");
+}
+
+#[test]
+fn a_solo_set_on_the_digitones_panel_is_said_once_and_shown_blue() {
+    let mut s = with_cue(0);
+    acts(&mut s, top(TOP_CAPTURE, 127));
+    msg(&mut s);
+    s.tick(5000);
+    s.on_mixer(&MixerAnswer {
+        solo: 0x2100,
+        ..MixerAnswer::default()
+    });
+    assert_eq!(msg(&mut s), "SOLO ON THE DN2");
+    s.tick(5500);
+    s.on_mixer(&MixerAnswer {
+        solo: 0x2100,
+        ..MixerAnswer::default()
+    });
+    assert_eq!(msg(&mut s), "", "once");
+    acts(&mut s, side(SIDE_SOLO, 127)); // the screen: solo 9-16 at y 2
+    assert_eq!(
+        (colour(&s, 0, 2), colour(&s, 5, 2), colour(&s, 1, 2)),
+        (
+            crate::mixer::COLOR_SOLO,
+            crate::mixer::COLOR_SOLO,
+            COLOR_SOLO_NOCUE
+        )
+    );
+    let a = act(&mut s, pad(0, 2, 127)).unwrap();
+    assert_eq!(
+        cue_of(a),
+        (0x0100, CUE_DIM),
+        "a blue pad cues, never unsolos"
+    );
+    s.tick(6000);
+    s.on_mixer(&MixerAnswer::default());
+    msg(&mut s);
+    s.tick(7000);
+    s.on_mixer(&MixerAnswer {
+        solo: 0x0001,
+        ..MixerAnswer::default()
+    });
+    assert_eq!(msg(&mut s), "SOLO ON THE DN2", "a new solo: said again");
 }
 
 #[test]

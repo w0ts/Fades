@@ -42,7 +42,11 @@ fn mute_and_solo_wait_for_the_masks() {
     assert_eq!(side_colour(&s, SIDE_GRID), COLOR_GRID_DIM);
     assert!(s.masks_wanted());
     assert_eq!(side_colour(&s, SIDE_MUTE), COLOR_MUTE_DIM);
-    assert_eq!(side_colour(&s, SIDE_SOLO), COLOR_SOLO_DIM);
+    assert_eq!(
+        side_colour(&s, SIDE_SOLO),
+        COLOR_CUE_DIM,
+        "scene 7: the cue, never solo"
+    );
     empty(&acts(&mut s, side(SIDE_MUTE, 127)));
     assert!(s.mute_on);
     empty(&acts(&mut s, pad(1, 1, 127)));
@@ -51,8 +55,10 @@ fn mute_and_solo_wait_for_the_masks() {
     acts(&mut s, side(SIDE_MUTE, 0));
     assert!(!s.mute_on);
     s.tick(4000);
+    msg(&mut s);
     empty(&acts(&mut s, side(SIDE_SOLO, 127)));
-    assert_eq!(msg(&mut s), "DN2 NOT READY");
+    empty(&acts(&mut s, side(SIDE_SOLO, 0)));
+    assert_eq!(msg(&mut s), "", "a tap of scene 7: nothing");
 }
 
 /// Live at 4 s, track 3 muted.
@@ -93,29 +99,21 @@ fn mute_held_in_note_mode_mutes_track_pads() {
 }
 
 #[test]
-fn solo_is_a_tap_on_the_current_track() {
+fn a_tap_of_scene_7_never_solos() {
     let mut s = masks_known();
-    let a = act(&mut s, side(SIDE_SOLO, 127)).unwrap();
-    assert_eq!((a.kind, a.op, a.note, a.step), (ActKind::Mute, 1, 0x01, 0));
-    assert_eq!(msg(&mut s), "SOLO TRACK 1");
-    assert_eq!(side_colour(&s, SIDE_SOLO), COLOR_SOLO);
-    empty(&acts(&mut s, side(SIDE_SOLO, 0)));
-    let a = act(&mut s, side(SIDE_SOLO, 127)).unwrap();
-    assert_eq!((a.op, a.note), (1, 0));
-    assert_eq!(msg(&mut s), "UNSOLO TRACK 1");
-    assert_eq!(side_colour(&s, SIDE_SOLO), COLOR_SOLO_DIM);
-    acts(&mut s, side(SIDE_SOLO, 0));
-    s.notes.track = 4;
-    assert_eq!(act(&mut s, side(SIDE_SOLO, 127)).unwrap().note, 0x10);
-    assert_eq!(msg(&mut s), "SOLO TRACK 5");
-    assert_eq!(side_colour(&s, SIDE_SOLO), COLOR_SOLO);
-    s.notes.track = 0;
-    assert_eq!(side_colour(&s, SIDE_SOLO), COLOR_SOLO_DIM);
-    acts(&mut s, side(SIDE_SOLO, 0));
+    msg(&mut s);
+    for track in [0, 4] {
+        s.notes.track = track;
+        empty(&acts(&mut s, side(SIDE_SOLO, 127)));
+        empty(&acts(&mut s, side(SIDE_SOLO, 0)));
+        assert_eq!(msg(&mut s), "");
+        assert!(!s.mix.soloed(track));
+        assert_eq!(side_colour(&s, SIDE_SOLO), COLOR_CUE_DIM);
+    }
     s.set_mixer_writes(false);
     s.tick(9000);
     empty(&acts(&mut s, side(SIDE_SOLO, 127)));
-    assert_eq!(msg(&mut s), "MIXER READ ONLY");
+    empty(&acts(&mut s, side(SIDE_SOLO, 0)));
 }
 
 #[test]

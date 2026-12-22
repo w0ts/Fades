@@ -4,6 +4,13 @@
 use super::*;
 use crate::live::types::{CUE_BRIGHT, CUE_DIM};
 
+fn solo_cue(p: Option<SoloPad>) -> Option<Write> {
+    match p {
+        Some(SoloPad::Cue(w)) => Some(w),
+        _ => None,
+    }
+}
+
 fn cue_write(w: Option<Write>) -> (u16, u8) {
     match w {
         Some(Write::Cue { mask, mode }) => (mask, mode),
@@ -143,21 +150,27 @@ fn the_digitones_cue_takes_several_tracks_and_keeps_its_mode() {
 }
 
 #[test]
-fn the_solo_pads_cue_with_the_digitones_cue() {
+fn the_solo_pads_cue_with_the_digitones_cue_and_never_solo() {
     let mut s = answered();
-    assert!(
-        s.solo_cue_press(2, 1, 100).is_none(),
-        "no cue: the solo row solos"
+    assert_eq!(
+        s.solo_cue_press(2, 1, 100),
+        Some(SoloPad::NotReady),
+        "no cue: nothing, never a solo"
     );
-    assert!(matches!(
-        s.press(2, 1, 100),
-        Some(Write::Mask { solo: true, .. })
-    ));
-    assert_eq!(colour(&s, 2, 1), COLOR_SOLO);
+    assert!(s.press(2, 1, 100).is_none());
+    assert_eq!(colour(&s, 2, 1), 0, "dark");
+    assert_eq!(
+        s.scene_colour(6),
+        COLOR_SOLO_NOCUE,
+        "scene 7: the cue's purple"
+    );
     s.set_cue_unit(CUE_DIM, 0, 200, false);
     assert_eq!(colour(&s, 2, 1), COLOR_SOLO_NOCUE);
     assert!(s.press(3, 1, 300).is_none(), "it no longer solos");
-    assert_eq!(cue_write(s.solo_cue_press(3, 1, 300)), (0x0008, CUE_DIM));
+    assert_eq!(
+        cue_write(solo_cue(s.solo_cue_press(3, 1, 300))),
+        (0x0008, CUE_DIM)
+    );
     assert_eq!(
         (colour(&s, 3, 1), colour(&s, 3, 0)),
         (COLOR_SOLO_CUE, COLOR_CUE)
@@ -167,9 +180,46 @@ fn the_solo_pads_cue_with_the_digitones_cue() {
     s.scene(6);
     assert_eq!(s.scene_colour(6), COLOR_SOLO_CUE);
     assert_eq!(colour(&s, 3, 3), COLOR_SOLO_CUE);
-    assert_eq!(cue_write(s.solo_cue_press(0, 2, 500)), (0x0108, CUE_DIM));
+    assert_eq!(
+        cue_write(solo_cue(s.solo_cue_press(0, 2, 500))),
+        (0x0108, CUE_DIM)
+    );
     assert!(s.press(0, 3, 600).is_none() && s.press(0, 5, 600).is_some());
-    s.cue_unit_off();
-    assert_eq!(colour(&s, 3, 3), COLOR_NOSOLO);
-    assert!(s.solo_cue_press(3, 3, 700).is_none());
+    s.cue_unit_off(); // the cue stream lost: never solo again
+    assert_eq!(colour(&s, 3, 3), 0);
+    assert_eq!(s.solo_cue_press(3, 3, 700), Some(SoloPad::NotReady));
+    assert!(s.press(3, 3, 700).is_none());
+}
+
+#[test]
+fn a_solo_set_on_the_digitones_panel_shows_blue_read_only() {
+    let mut s = answered();
+    let m = crate::live::types::Mixer {
+        solo: 0x2100,
+        ..crate::live::types::Mixer::default()
+    };
+    s.on_mixer(&m, 1000);
+    s.scene(6);
+    assert_eq!(
+        (colour(&s, 0, 2), colour(&s, 5, 2)),
+        (COLOR_SOLO, COLOR_SOLO)
+    );
+    assert_eq!(colour(&s, 1, 2), 0);
+    assert_eq!(s.solo_cue_press(0, 2, 1100), Some(SoloPad::NotReady));
+    assert!(s.soloed(8), "a press never unsolos");
+    s.set_cue_unit(CUE_DIM, 0x0100, 1200, false);
+    assert_eq!(
+        (colour(&s, 0, 2), colour(&s, 5, 2), colour(&s, 1, 2)),
+        (COLOR_SOLO_CUE, COLOR_SOLO, COLOR_SOLO_NOCUE),
+        "cued wins over blue"
+    );
+    assert_eq!(
+        s.solo_cue_press(5, 2, 1300),
+        Some(SoloPad::Cue(Write::Cue {
+            mask: 0x2100,
+            mode: CUE_DIM
+        })),
+        "a blue pad cues"
+    );
+    assert!(s.soloed(13));
 }
