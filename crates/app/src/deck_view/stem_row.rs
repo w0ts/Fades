@@ -301,9 +301,11 @@ impl DeckView {
     /// while they are separated, at least a first part of them. Until then
     /// every stem control is greyed.
     pub(crate) fn stems_usable(&self) -> bool {
-        self.loaded.as_ref().is_some_and(|l| {
-            l.stems.is_some() && l.growing.as_deref().is_none_or(|g| g.separated() > 0)
-        })
+        // An Overbridge box's four groups are always its stems.
+        self.dn2.look.is_some()
+            || self.loaded.as_ref().is_some_and(|l| {
+                l.stems.is_some() && l.growing.as_deref().is_none_or(|g| g.separated() > 0)
+            })
     }
 
     pub fn stem_feedback(&self) -> Option<[StemFeedback; STEMS]> {
@@ -319,7 +321,13 @@ impl DeckView {
     }
 
     pub fn stem_overlay(&self, stem: usize) -> Option<crate::screen::StemOverlay> {
-        let info = self.loaded.as_ref()?.stems.as_ref()?;
+        let groups;
+        let info: &[fades_formats::stem::StemInfo] = if self.dn2.look.is_some() {
+            groups = crate::dn2::group_stems();
+            &groups
+        } else {
+            self.loaded.as_ref()?.stems.as_ref()?
+        };
         let c = self.stem_controls.get(stem)?;
         let [r, g, b] = stem_colour(info, stem);
         Some(crate::screen::StemOverlay {

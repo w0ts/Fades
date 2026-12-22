@@ -654,3 +654,20 @@ fn a_micro_box_deck_has_its_buttons_on_the_title_s_line() {
     );
     assert!((master.center().y - sync.center().y).abs() < 1.0);
 }
+
+/// An Overbridge deck's mixer channel: STEM works (the box's four groups
+/// are its stems), and there is no KEY (a box's sound is not shifted;
+/// the User, 2026-12-22).
+#[test]
+fn a_box_deck_s_mixer_channel_has_stems_and_no_key() {
+    let mut h = plugged("dn2-mixer-stems");
+    let state = h.app.engine_state();
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
+    h.frame();
+    let state = h.app.engine_state();
+    h.app.prepare_mixer(&state);
+    assert!(h.app.mixer.stems[0].is_some(), "the box's groups as stems");
+    assert!(h.app.mixer.stems_usable[0], "STEM works");
+    assert!(h.app.mixer.no_key[0], "no KEY on its channel");
+    assert!(!h.app.mixer.no_key[1] && !h.app.mixer.stems_usable[1]);
+}

@@ -289,6 +289,8 @@ pub struct MixerView {
     pub(crate) drawn_routing: [Option<f32>; 4],
     /// Which channels play a live input.
     pub live: [bool; 4],
+    /// Which channels have no key to shift: a live input, an Overbridge box.
+    pub no_key: [bool; 4],
     /// How many inputs the audio device has.
     pub inputs: u16,
     /// Each device input's level this frame (linear peak), for the input
@@ -407,6 +409,7 @@ impl MixerView {
             inputs: 0,
             input_peaks: Vec::new(),
             stems: Default::default(),
+            no_key: [false; 4],
             stems_usable: [false; 4],
             stem_meters: Default::default(),
             stem_levels: [StemLevels::Deck; 4],
@@ -1472,7 +1475,7 @@ impl MixerView {
         actions: &mut Vec<(Action, Trigger)>,
     ) {
         ui.set_width(column_width(compact));
-        if !self.live[i] {
+        if !self.no_key[i] {
             key_row(ui, i, compact, state, actions);
         }
         self.cue_and_side(ui, i, send);

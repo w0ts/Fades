@@ -1413,6 +1413,11 @@ impl App {
             &mut self.mixer.input_peaks,
         );
         self.mixer.live = std::array::from_fn(|d| self.decks.get(d).is_some_and(|deck| deck.live));
+        self.mixer.no_key = std::array::from_fn(|d| {
+            self.decks
+                .get(d)
+                .is_some_and(|deck| deck.live || deck.dn2.look.is_some())
+        });
         // Only the touch hub's Mixer page has both (`hub_frame` sets it).
         self.mixer.stem_place = crate::mixer_layout::StemPlace::Switch;
         self.mixer.stems = std::array::from_fn(|i| {
