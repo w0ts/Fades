@@ -44,6 +44,9 @@ pub struct Theme {
     /// The colour of each deck's cover while the decks are tinted by it
     /// (`set_covers`): its wash takes it instead of the deck's own colour.
     pub covers: [Option<Color32>; 4],
+    /// The colour of each Overbridge deck's box (`set_boxes`, `func_colour`):
+    /// the deck takes it instead of its own colour, as fill and as text.
+    pub boxes: [Option<Color32>; 4],
     pub play: Color32,
     /// The PLAY button while it plays: a neon green (`play` is the blue of a
     /// mode that is on).
@@ -131,6 +134,7 @@ pub const DARK: Theme = Theme {
     decks: DECKS,
     decks_ink: DECKS_INK_DARK,
     covers: [None; 4],
+    boxes: [None; 4],
     play: BLUE,
     playing: PLAY,
     cue: ORANGE,
@@ -144,6 +148,29 @@ pub const DARK: Theme = Theme {
     mix: rgb(0x9D8CFF),
     score_fill: Color32::from_rgba_unmultiplied_const(0x3A, 0x9A, 0x5B, 150),
 };
+
+/// The colour of the FUNC button of the boxes an Overbridge deck can play,
+/// which the deck then takes as its own colour (`func_colour`). Bright
+/// enough to read as text on the dark ground.
+pub const SYNTAKT_FUNC: Color32 = rgb(0xFF5B3A);
+pub const TONVERK_FUNC: Color32 = rgb(0x6CCB5F);
+pub const DIGITONE_II_FUNC: Color32 = rgb(0x2EC4B6);
+pub const DIGITONE_FUNC: Color32 = rgb(0xF7B32B);
+
+/// The FUNC button's colour of the box model with USB product id `pid`;
+/// `None` for a model without one of its own here (the deck keeps its
+/// colour).
+pub fn func_colour(pid: u16) -> Option<Color32> {
+    use fades_dn2::usb::devices::{DIGITONE, DIGITONE_II, SYNTAKT, TONVERK};
+    [
+        (SYNTAKT.pid, SYNTAKT_FUNC),
+        (TONVERK.pid, TONVERK_FUNC),
+        (DIGITONE_II.pid, DIGITONE_II_FUNC),
+        (DIGITONE.pid, DIGITONE_FUNC),
+    ]
+    .into_iter()
+    .find_map(|(model, colour)| (model == pid).then_some(colour))
+}
 
 /// The zoom of the whole interface: fingers need bigger controls than a
 /// pointer, so a touch device (iOS) draws everything a quarter larger.
@@ -220,20 +247,20 @@ pub fn cue_type_rgb(kind: CueKind) -> [u8; 3] {
 
 impl Theme {
     pub fn deck(&self, deck: usize) -> Color32 {
-        self.decks[deck % 4]
+        self.boxes[deck % 4].unwrap_or(self.decks[deck % 4])
     }
 
     pub fn deck_ink(&self, deck: usize) -> Color32 {
-        self.decks_ink[deck % 4]
+        self.boxes[deck % 4].unwrap_or(self.decks_ink[deck % 4])
     }
 
     /// The deck's colour, or its cover's (`covers`), dimmed to a background
     /// for a block that belongs to the deck: what sits on it keeps its
     /// contrast.
     pub fn deck_wash(&self, deck: usize) -> Color32 {
-        match self.covers[deck % 4] {
-            Some(cover) => cover.gamma_multiply(COVER_WASH),
-            None => self.deck(deck).gamma_multiply(DECK_WASH),
+        match (self.boxes[deck % 4], self.covers[deck % 4]) {
+            (None, Some(cover)) => cover.gamma_multiply(COVER_WASH),
+            _ => self.deck(deck).gamma_multiply(DECK_WASH),
         }
     }
 
@@ -272,6 +299,15 @@ pub fn set_covers(ctx: &egui::Context, covers: [Option<Color32>; 4]) {
     let theme = get(ctx);
     if theme.covers != covers {
         ctx.data_mut(|d| d.insert_temp(theme_id(), Theme { covers, ..theme }));
+    }
+}
+
+/// Gives each Overbridge deck the colour of its box (`func_colour`);
+/// `None`: the deck's own.
+pub fn set_boxes(ctx: &egui::Context, boxes: [Option<Color32>; 4]) {
+    let theme = get(ctx);
+    if theme.boxes != boxes {
+        ctx.data_mut(|d| d.insert_temp(theme_id(), Theme { boxes, ..theme }));
     }
 }
 
@@ -526,6 +562,43 @@ fn close_rect(ctx: &egui::Context, window: egui::Rect) -> egui::Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_named_box_takes_its_func_colour_and_the_others_none() {
+        use fades_dn2::usb::devices as d;
+        assert_eq!(func_colour(d::SYNTAKT.pid), Some(SYNTAKT_FUNC));
+        assert_eq!(func_colour(d::TONVERK.pid), Some(TONVERK_FUNC));
+        assert_eq!(func_colour(d::DIGITONE_II.pid), Some(DIGITONE_II_FUNC));
+        assert_eq!(func_colour(d::DIGITONE.pid), Some(DIGITONE_FUNC));
+        for other in [
+            d::DIGITAKT,
+            d::DIGITAKT_II,
+            d::DIGITONE_KEYS,
+            d::ANALOG_RYTM_MKII,
+            d::ANALOG_FOUR_MKII,
+            d::ANALOG_KEYS,
+        ] {
+            assert_eq!(func_colour(other.pid), None, "{}", other.name);
+        }
+        for colour in [SYNTAKT_FUNC, TONVERK_FUNC, DIGITONE_II_FUNC, DIGITONE_FUNC] {
+            let ratio = crate::toolkit::ink::ratio(colour, DARK.base);
+            assert!(ratio >= 4.5, "{colour:?} reads as text: {ratio}");
+        }
+    }
+
+    #[test]
+    fn a_box_s_colour_replaces_the_deck_s_own_and_its_cover_s() {
+        let t = Theme {
+            boxes: [None, Some(DIGITONE_II_FUNC), None, None],
+            covers: [None, Some(Color32::RED), Some(Color32::RED), None],
+            ..DARK
+        };
+        assert_eq!(t.deck(1), DIGITONE_II_FUNC);
+        assert_eq!(t.deck_ink(1), DIGITONE_II_FUNC);
+        assert_eq!(t.deck_wash(1), DIGITONE_II_FUNC.gamma_multiply(DECK_WASH));
+        assert_eq!(t.deck(0), DECKS[0], "a track deck keeps its own");
+        assert_eq!(t.deck_wash(2), Color32::RED.gamma_multiply(COVER_WASH));
+    }
 
     const TYPES: [CueKind; 8] = [
         CueKind::Cue,

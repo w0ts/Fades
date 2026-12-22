@@ -292,7 +292,7 @@ impl DeckView {
                     response.dnd_set_drag_payload(self.deck_drag());
                 }
                 if self.dn2.look.is_some() {
-                    covers::paint_groovebox(ui.painter(), rect, color);
+                    covers::paint_mark(ui.painter(), rect, color);
                 } else {
                     covers::paint(
                         ui.painter(),

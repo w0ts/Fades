@@ -38,6 +38,12 @@ same wash takes the colour of the loaded track's cover at 20 %
 brightness. A black and white cover leaves the card plain; a track without
 a cover keeps its deck's colour.
 
+An Overbridge deck takes the colour of its box's FUNC button as its deck
+colour (`theme::func_colour`, `Theme::boxes`): Syntakt red-orange, Tonverk
+green, Digitone II teal, Digitone amber; other boxes keep the deck's own
+colour. Its cover is the Elektron mark (`covers/mark.rs`) on that colour's
+wash.
+
 No other colour on a control. Cue points take the colour of their type,
 the same on pads, waveform marks, the browser preview, the cue list and
 controller pads (`theme::cue_type`): Cue blue, Loop green, Load point cyan,

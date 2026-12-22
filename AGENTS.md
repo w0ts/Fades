@@ -88,6 +88,11 @@ ONNX model, downloaded with permission and verified by SHA-256) and `link`
   contains parts derived from rekordbox-pdb, baken and onelibrary. Their
   credits stay in those files' headers and in `NOTICE`; the no-names and
   no-origin rules do not apply there.
+- **The Elektron mark (the User, 2026-12-22):** the square mark only,
+  without the word, as the cover of Overbridge decks
+  (`crates/app/src/covers/mark.rs`); it is Elektron's trademark, used to
+  name the box a deck plays; a note in `NOTICE`. Icons and assets stay our
+  own everywhere else.
 - **The other exception (the User, 2026-12-06): the timecode decoder from
   xwax** (GPL-3.0-only), for the timecode vinyl and CD support. It lives in
   its own crate (`crates/timecode`), with xwax's copyright and licence

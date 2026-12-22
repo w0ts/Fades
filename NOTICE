@@ -115,3 +115,6 @@ The box table (devices.rs) is transcribed from its res/devices.json; the
 block layout, sample format (blocks.rs) and the USB start sequence
 (pipe.rs) follow its src/engine.c and src/engine.h. Those files are
 distributed under the GPL-3.0-or-later.
+
+The Elektron mark is a trademark of Elektron Music Machines; it is used
+only to show which box an Overbridge deck plays.

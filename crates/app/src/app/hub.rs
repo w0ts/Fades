@@ -1876,7 +1876,8 @@ impl App {
     }
 
     /// Gives the theme the colours of the covers while the decks are tinted
-    /// by them (`Settings::deck_tint_cover`).
+    /// by them (`Settings::deck_tint_cover`), and each Overbridge deck the
+    /// colour of its box (`theme::func_colour`).
     pub(crate) fn sync_cover_colours(&self, ctx: &egui::Context) {
         let on = self.settings.deck_tint && self.settings.deck_tint_cover;
         let colour = |deck: usize| {
@@ -1884,6 +1885,11 @@ impl App {
             view.cover_colour()
         };
         theme::set_covers(ctx, std::array::from_fn(colour));
+        let boxed = |deck: usize| {
+            let chosen = self.decks.get(deck)?.dn2.look.as_ref()?.chosen.as_ref()?;
+            theme::func_colour(chosen.usb_pid)
+        };
+        theme::set_boxes(ctx, std::array::from_fn(boxed));
     }
 
     /// The room under the decks (the home indicator's) in the last deck's

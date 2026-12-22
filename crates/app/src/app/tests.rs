@@ -20,6 +20,7 @@ mod backup;
 mod bar_one;
 mod beat_grids;
 mod big_view_key;
+mod box_colour;
 mod box_picker;
 mod busy_model;
 mod calm_screen;
