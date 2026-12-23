@@ -220,6 +220,12 @@ impl DeckView {
                 (view, texture),
             );
         }
+        self.loop_marks(ui, painter, rect, x);
+    }
+
+    /// The loop view's beat and bar lines over `rect`, and the playhead at
+    /// `x` while the box plays.
+    pub(super) fn loop_marks(&self, ui: &Ui, painter: &egui::Painter, rect: Rect, x: f32) {
         let t = theme::get(ui.ctx());
         let beats = loop_view::BAR_BEATS * f64::from(loop_view::bars(self.loop_bars()));
         for beat in 1..beats as u32 {
@@ -241,8 +247,17 @@ impl DeckView {
             .map_or(loop_view::DEFAULT_BARS, |v| v.settings.loop_bars)
     }
 
+    /// The loop view an Overbridge deck shows, when its LOOP is on and the
+    /// master clock places it.
+    pub(super) fn box_loop(&self) -> Option<loop_view::Loop> {
+        self.live_view
+            .as_deref()
+            .filter(|v| v.from_box && v.settings.looped)
+            .and_then(LiveView::looped)
+    }
+
     /// The loop's − / +: a longer loop, a shorter one (1, 2, 4 or 8 bars).
-    fn loop_buttons(&mut self, ui: &mut Ui, rect: Rect) {
+    pub(super) fn loop_buttons(&mut self, ui: &mut Ui, rect: Rect) {
         let hints = [
             "A longer loop: 1, 2, 4 or 8 bars",
             "A shorter loop: 8, 4, 2 or 1 bar",

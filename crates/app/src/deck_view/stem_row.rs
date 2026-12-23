@@ -498,7 +498,11 @@ impl DeckView {
                 self.wheel_zoom(ui, (*shown, window), kind);
             }
             if let Some(rect) = top_lane {
-                self.zoom_buttons(ui, rect, kind);
+                if self.box_loop().is_some() {
+                    self.loop_buttons(ui, rect);
+                } else {
+                    self.zoom_buttons(ui, rect, kind);
+                }
             }
         } else if let Some((shown, response)) = &mouse {
             self.zoom_wave(ui, (*shown, response), (window, kind), state, out);
@@ -624,6 +628,29 @@ impl DeckView {
             |g| across_lane(rect, window, &g.spans_s(true)),
         );
         let peaks = self.shown_stem_peaks().map(|p| &p[stem]);
+        // An Overbridge deck's LOOP: each lane as the loop of bars that
+        // stands still, as its one waveform (the User, 2026-12-23).
+        if let (Some(peaks), Some(looped)) = (peaks, self.box_loop()) {
+            let style = self.lane_style(ui.ctx(), stem, colour, t.text_faint);
+            let tall = egui::Rect::from_center_size(
+                wave.center(),
+                egui::vec2(rect.width(), wave.height() * LANE_GAIN),
+            );
+            let x = rect.left() + rect.width() * looped.playhead as f32;
+            let parts = [
+                (rect.left(), x, looped.this_pass),
+                (x, rect.right(), looped.last_pass),
+            ];
+            for (left, right, seconds) in parts {
+                if right - left >= 1.0 {
+                    let part = egui::Rect::from_x_y_ranges(left..=right, tall.y_range());
+                    let clipped = painter.with_clip_rect(part.intersect(rect));
+                    waveform::paint(&clipped, part, peaks, seconds, seconds.0, &style);
+                }
+            }
+            self.loop_marks(ui, &painter, rect, x);
+            return vec![(rect.left(), rect.right())];
+        }
         if let Some(peaks) = peaks {
             let style = self.lane_style(ui.ctx(), stem, colour, t.text_faint);
             for &(x0, x1) in &drawn {

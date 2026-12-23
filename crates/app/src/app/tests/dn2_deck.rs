@@ -774,6 +774,27 @@ fn a_digitone_ii_deck_s_panel_shows_its_four_lanes_and_their_controls_where_plac
         on_lanes > card.left() + 20.0,
         "their controls at their left"
     );
+    // The waveform alone: its switches at the right, beside LOOP, clear of
+    // the lanes' controls; LOOP keeps the four lanes.
+    h.app.settings.live_input.boxes[0] = crate::live_input::DeckInput {
+        stereo: false,
+        show: crate::live_input::Show::Neither,
+        looped: true,
+        ..crate::live_input::DeckInput::default()
+    };
+    h.ui_frame();
+    h.ui_frame();
+    let view = h.app.decks[0].live_view.as_ref().expect("the box's viewer");
+    let switches = view.drawn.and_then(|d| d.switches).expect("the switches");
+    assert!(
+        switches.iter().all(|r| r.left() > card.center().x),
+        "{switches:?}"
+    );
+    assert_eq!(
+        h.app.decks[0].lanes_drawn.len(),
+        fades_engine::STEMS,
+        "looped"
+    );
     // In the deck: the lanes full width, the controls' row under them.
     let parts = h.app.decks[0].parts().with_stem_place(StemPlace::InDeck);
     h.app.decks[0].set_parts(parts);

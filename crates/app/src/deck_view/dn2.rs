@@ -91,8 +91,7 @@ impl DeckView {
         let lane = ((wave.height() - gaps) / fades_engine::STEMS as f32).max(1.0);
         let child = &mut ui.new_child(UiBuilder::new().max_rect(wave));
         self.stem_row(child, state, (lane, ZoomKind::Deck), (true, controls), out);
-        // The lanes scroll: no loop view over them.
-        self.panel_switches(ui, wave, false);
+        self.panel_switches(ui, wave, true);
     }
 
     /// Play (the deck's own play button), SYNC (always on: the box

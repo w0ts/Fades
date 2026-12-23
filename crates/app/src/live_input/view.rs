@@ -97,22 +97,29 @@ pub(crate) fn folded(deck: &mut DeckView, ui: &mut Ui, place: Rect) -> Pos2 {
 /// over it the switches when it shows alone.
 fn wave_and_switches(deck: &mut DeckView, ui: &mut Ui, wave: Rect) {
     deck.paint_recording(ui, wave);
-    deck.panel_switches(ui, wave, true);
+    deck.panel_switches(ui, wave, false);
 }
 
 impl DeckView {
     /// Over the panel's waveform place `wave`: the loop's switch (an
-    /// Overbridge deck's, when `looping` can show) and the analysers'
-    /// switches when the waveform shows alone.
-    pub(crate) fn panel_switches(&mut self, ui: &mut Ui, wave: Rect, looping: bool) {
+    /// Overbridge deck's) and the analysers' switches when the waveform
+    /// shows alone: at its left over the one waveform, beside the loop's
+    /// switch over the stem lanes (`lanes`, whose controls take the left;
+    /// the User, 2026-12-23).
+    pub(crate) fn panel_switches(&mut self, ui: &mut Ui, wave: Rect, lanes: bool) {
         let Some(view) = self.live_view.as_deref_mut() else {
             return;
         };
-        if view.from_box && looping {
-            loop_switch(ui, view, wave);
-        }
+        let looped = view.from_box.then(|| loop_switch(ui, view, wave));
         if view.settings.only_waveform() {
-            let placed = switches(ui, view, wave, true);
+            let placed = match looped {
+                Some(beside) if lanes => {
+                    let area =
+                        Rect::from_x_y_ranges(wave.left()..=beside.left() - 2.0, wave.y_range());
+                    switches(ui, view, area, false)
+                }
+                _ => switches(ui, view, wave, true),
+            };
             if let Some(drawn) = &mut view.drawn {
                 drawn.switches = Some(placed);
             }
@@ -662,7 +669,7 @@ const STEP_BUTTONS_WIDTH: f32 = 48.0;
 
 /// LOOP, left of an Overbridge deck's − and +, lit while its waveform
 /// stands still as a loop of bars instead of scrolling.
-fn loop_switch(ui: &mut Ui, view: &mut LiveView, wave: Rect) {
+fn loop_switch(ui: &mut Ui, view: &mut LiveView, wave: Rect) -> Rect {
     let p = toolkit::palette();
     let text = tr("LOOP");
     let width = toolkit::button::width(ui, text, SWITCH_TEXT);
@@ -693,6 +700,7 @@ fn loop_switch(ui: &mut Ui, view: &mut LiveView, wave: Rect) {
             ..view.settings
         });
     }
+    place
 }
 
 /// STEREO, SPEC and SCOPE in the analysers' top right corner (`area`'s),
