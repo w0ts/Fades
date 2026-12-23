@@ -727,7 +727,13 @@ impl Browser {
             self.dupes.page = false;
             self.list_page = None;
             self.close_editor_page();
-            self.toggle_matching();
+            if self.matching() {
+                // A click on the Next it shows: a new draw (the User, 2026-12-23).
+                self.suggestions.matching.reseed();
+                self.recompute();
+            } else {
+                self.toggle_matching();
+            }
         }
     }
 

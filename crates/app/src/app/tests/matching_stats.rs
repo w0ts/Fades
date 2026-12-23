@@ -222,3 +222,17 @@ fn the_correlation_map_fits_the_page_across_and_down() {
         assert!(cell >= 10.0, "{screen:?}: cell {cell} under the minimum");
     }
 }
+
+/// A click on Next while it shows keeps it showing (a new draw, the User,
+/// 2026-12-23), where it used to go back to the list it came from.
+#[test]
+fn a_click_on_the_next_it_shows_keeps_it_and_draws_again() {
+    let mut h = Harness::new("next-draws-again");
+    h.tracks(&["Alpha", "Beta", "Gamma"]);
+    h.app.browser.open_matching();
+    let list = painted(&mut h);
+    let next = *find(&list, tr("Next")).expect("the pane's Next entry");
+    super::cues::click(&mut h, next + egui::vec2(4.0, 4.0), egui::PointerButton::Primary);
+    h.frame();
+    assert!(h.app.browser.matching(), "Next still shows");
+}
