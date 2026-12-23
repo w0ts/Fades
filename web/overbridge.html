@@ -1,0 +1,46 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fades · Overbridge</title>
+<meta name="description" content="An Elektron box over USB plays as a Fades deck through Overbridge: in sync, with its live waveform, and on a Digitone II running Wishes its four groups as stems.">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='s' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0.45' stop-color='%23B28F23'/%3E%3Cstop offset='1' stop-color='%23B28F23' stop-opacity='0'/%3E%3C/linearGradient%3E%3ClinearGradient id='m' x1='0' y1='0' x2='1' y2='0'%3E%3Cstop offset='0.3' stop-color='%23E0218A'/%3E%3Cstop offset='1' stop-color='%23E0218A' stop-opacity='0.25'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='6' fill='%23171716'/%3E%3Crect x='8' y='6' width='17' height='5' rx='1' fill='%232b8cf5'/%3E%3Crect x='8' y='12.5' width='5' height='14' fill='url%28%23s%29'/%3E%3Crect x='14.5' y='12.5' width='8' height='4.5' fill='url%28%23m%29'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://w0ts.github.io/site-style/common.css">
+<link rel="stylesheet" href="fades.css">
+<!--w0ts:switcher-->
+</head>
+<body>
+<main>
+  <!--w0ts:header-->
+
+  <section>
+    <h2>Elektron boxes as decks</h2>
+    <p>Plug an Elektron box in over USB and pick <b>Overbridge</b> as a deck's type: the box plays as a deck through Overbridge, on macOS and Windows. Its sound comes into the mixer like a track's, with the deck's EQ, filter, effects and crossfader.</p>
+    <ul>
+      <li><b>In sync.</b> The box follows the master tempo, and its play and stop follow the deck.</li>
+      <li><b>Its waveform, live.</b> The deck draws what the box plays as it comes in. <b>LOOP</b> shows the last bars in place, bar line on bar line, so a pattern reads at a glance; a spectrum, a scope and the stereo spread sit beside it.</li>
+      <li><b>Snapshots.</b> Save the box's whole project from Fades and load it back later (macOS for now).</li>
+    </ul>
+  </section>
+
+  <section id="wishes">
+    <h2>Digitone II with Wishes</h2>
+    <p>A Digitone II running <a href="https://w0ts.github.io/dn2-wishes/">Wishes</a> gives Fades more:</p>
+    <ul>
+      <li><b>Four groups as stems</b>, each with its volume, mute and its own lane in the deck's waveform, in the group's colour.</li>
+      <li><b>Its editor</b>, inside the deck.</li>
+      <li><b>A Launchpad</b> plays the box's tracks and scenes beside the decks.</li>
+    </ul>
+  </section>
+
+  <section id="download">
+    <h2>Download</h2>
+    <p>Fades is free and open source. Get the newest build for macOS or Windows from the <a href="https://github.com/w0ts/Fades/releases/latest">latest release</a>; <a href="install.html">Installer</a> explains each system.</p>
+    <p>On macOS nothing else is needed: Fades talks to the box over USB itself, so leave Elektron's Overbridge driver off. On Windows, install Elektron's Overbridge: Fades plays the box through its driver.</p>
+    <p>Elektron, Overbridge and Digitone are trademarks of Elektron Music Machines, used here only to name the hardware Fades works with.</p>
+  </section>
+</main>
+</body>
+</html>
