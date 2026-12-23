@@ -549,6 +549,7 @@ impl Worker {
             }
         };
         if self.built.as_deref() == Some(ring.key.as_str()) {
+            self.tell(still_playing());
             return;
         }
         let name = link
@@ -606,6 +607,7 @@ impl Worker {
         };
         let name = stream.shm_name().to_string();
         if self.built.as_deref() == Some(name.as_str()) {
+            self.tell(still_playing());
             return;
         }
         let deck = Shm::open(&name).map(|shm| {
@@ -636,6 +638,14 @@ impl Worker {
     }
 }
 
+/// What a deck still built on the same ring shows: it plays. A state said
+/// meanwhile (the keeper asking the box again after its port came back) is
+/// taken back, so it does not stay under a deck that plays (the User,
+/// 2026-12-23).
+fn still_playing() -> Link {
+    Link::Playing
+}
+
 /// A number no earlier deck used for its runs: the time in milliseconds.
 fn first_run() -> u64 {
     SystemTime::now()
@@ -646,6 +656,16 @@ fn first_run() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deck_still_on_its_ring_shows_no_state_line() {
+        assert_eq!(still_playing(), Link::Playing);
+        let look = crate::dn2::Look {
+            link: still_playing(),
+            ..crate::dn2::Look::default()
+        };
+        assert_eq!(look.text(), "", "nothing under the buttons");
+    }
 
     #[test]
     fn only_a_new_transfer_size_opens_the_stream_again() {
