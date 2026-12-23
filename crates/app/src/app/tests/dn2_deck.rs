@@ -726,3 +726,60 @@ fn an_overbridge_deck_s_lanes_switch_is_its_own() {
     h.frame();
     assert_eq!((at(&h, 0), at(&h, 1)), (Off, Off), "hidden for the row");
 }
+
+/// In the deck, a Digitone II's stem lanes are four waveforms in its
+/// panel, with their controls on them when placed there, else full width
+/// over the controls' row (the User, 2026-12-23).
+#[test]
+fn a_digitone_ii_deck_s_panel_shows_its_four_lanes_and_their_controls_where_placed() {
+    use crate::deck_view::{BigView, StemPlace, WaveAbove};
+    let mut h = plugged("dn2-panel-lanes");
+    let state = h.app.engine_state();
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
+    h.frame();
+    super::layout::set_row_at(&mut h, 0, WaveAbove::Off);
+    let parts = h.app.decks[0]
+        .parts()
+        .with_big_view(BigView::StemLanes)
+        .with_stem_place(StemPlace::OnBigView);
+    h.app.decks[0].set_parts(parts);
+    h.frame();
+    let mut deck = Dn2Deck::new(
+        Box::new(FirstTrack { pos: 0 }),
+        None,
+        44_100.0,
+        512,
+        4096,
+        1,
+    );
+    deck.set_tuning(h.app.dn2.tuning(0).expect("the deck's settings"));
+    h.app.outbox.push(Command::Dn2(0, Some(Box::new(deck))));
+    h.frame();
+    let mut out = vec![0.0; 2 * 512];
+    for _ in 0..40 {
+        h.renderer.render(&mut out, 2, None);
+        h.ui_frame();
+    }
+    let card = h.app.decks[0].card_rect().expect("drawn");
+    let placed = h.app.decks[0].parts().stem_controls;
+    assert_eq!(placed, Some(StemPlace::OnBigView), "kept as placed");
+    let lanes: Vec<_> = h.app.decks[0].lanes_drawn.iter().map(|(r, _)| *r).collect();
+    assert_eq!(lanes.len(), fades_engine::STEMS, "four lanes in the panel");
+    assert!(
+        lanes.iter().all(|r| card.contains_rect(*r)),
+        "{lanes:?} in {card:?}"
+    );
+    let on_lanes = lanes[0].left();
+    assert!(
+        on_lanes > card.left() + 20.0,
+        "their controls at their left"
+    );
+    // In the deck: the lanes full width, the controls' row under them.
+    let parts = h.app.decks[0].parts().with_stem_place(StemPlace::InDeck);
+    h.app.decks[0].set_parts(parts);
+    h.ui_frame();
+    h.ui_frame();
+    let lanes: Vec<_> = h.app.decks[0].lanes_drawn.iter().map(|(r, _)| *r).collect();
+    assert_eq!(lanes.len(), fades_engine::STEMS);
+    assert!(lanes[0].left() < on_lanes, "wider without their controls");
+}

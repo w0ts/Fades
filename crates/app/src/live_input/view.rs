@@ -54,16 +54,20 @@ impl DeckView {
     /// The live input's panel, `height` tall across the width left: all
     /// the deck shows under its header.
     pub(crate) fn live_input_view(&mut self, ui: &mut Ui, height: f32) {
+        if let Some(wave) = self.live_input_panel(ui, height) {
+            wave_and_switches(self, ui, wave);
+        }
+    }
+
+    /// The panel without its waveform: the place left for it, for the
+    /// caller to fill (an Overbridge deck's stem lanes).
+    pub(crate) fn live_input_panel(&mut self, ui: &mut Ui, height: f32) -> Option<Rect> {
         let size = vec2(ui.available_width(), height);
-        match self.live_view.as_deref_mut() {
-            Some(view) => {
-                if let Some(wave) = show(ui, view, size) {
-                    wave_and_switches(self, ui, wave);
-                }
-            }
-            None => {
-                ui.allocate_exact_size(size, Sense::hover());
-            }
+        if let Some(view) = self.live_view.as_deref_mut() {
+            show(ui, view, size)
+        } else {
+            ui.allocate_exact_size(size, Sense::hover());
+            None
         }
     }
 }
@@ -93,16 +97,25 @@ pub(crate) fn folded(deck: &mut DeckView, ui: &mut Ui, place: Rect) -> Pos2 {
 /// over it the switches when it shows alone.
 fn wave_and_switches(deck: &mut DeckView, ui: &mut Ui, wave: Rect) {
     deck.paint_recording(ui, wave);
-    let Some(view) = deck.live_view.as_deref_mut() else {
-        return;
-    };
-    if view.from_box {
-        loop_switch(ui, view, wave);
-    }
-    if view.settings.only_waveform() {
-        let placed = switches(ui, view, wave, true);
-        if let Some(drawn) = &mut view.drawn {
-            drawn.switches = Some(placed);
+    deck.panel_switches(ui, wave, true);
+}
+
+impl DeckView {
+    /// Over the panel's waveform place `wave`: the loop's switch (an
+    /// Overbridge deck's, when `looping` can show) and the analysers'
+    /// switches when the waveform shows alone.
+    pub(crate) fn panel_switches(&mut self, ui: &mut Ui, wave: Rect, looping: bool) {
+        let Some(view) = self.live_view.as_deref_mut() else {
+            return;
+        };
+        if view.from_box && looping {
+            loop_switch(ui, view, wave);
+        }
+        if view.settings.only_waveform() {
+            let placed = switches(ui, view, wave, true);
+            if let Some(drawn) = &mut view.drawn {
+                drawn.switches = Some(placed);
+            }
         }
     }
 }

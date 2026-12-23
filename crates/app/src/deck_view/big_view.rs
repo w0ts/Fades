@@ -162,12 +162,17 @@ pub fn split_all<const N: usize>(
 }
 
 /// The row's layout `row` on a deck of the row whose own parts are `own`,
-/// where the lanes switch is the deck's own (a row with an Overbridge deck
-/// in it, the User, 2026-12-23): the waveform or the stem lanes stay the
-/// deck's while both show a big view; hiding it and every other part come
-/// from the row.
+/// where the lanes switch and the stem controls' place are the deck's own
+/// (a row with an Overbridge deck in it, the User, 2026-12-23): the
+/// waveform or the stem lanes stay the deck's while both show a big view,
+/// and its stem controls stay where it put them; hiding the big view and
+/// every other part come from the row.
 pub fn with_own_lanes(row: DeckParts, own: DeckParts) -> DeckParts {
     let shown = |v| matches!(v, BigView::Waveform | BigView::StemLanes);
+    let row = DeckParts {
+        stem_controls: own.stem_controls,
+        ..row
+    };
     if shown(row.big_view) && shown(own.big_view) {
         DeckParts {
             big_view: own.big_view,
@@ -202,6 +207,14 @@ mod tests {
             with_own_lanes(row, at(Off)),
             row,
             "shown again with the row's"
+        );
+        let placed = at(StemLanes).with_stem_place(StemPlace::OnBigView);
+        let row = at(StemLanes).with_stem_place(StemPlace::InDeck);
+        let kept = with_own_lanes(row, placed);
+        assert_eq!(
+            kept.stem_controls,
+            Some(StemPlace::OnBigView),
+            "its own place"
         );
     }
 
