@@ -266,6 +266,14 @@ fn the_track_pads_switch_goes_off_trigger_select() {
     acts(&mut s, pad(7, 7, 127));
     assert_eq!(
         (s.track_pads, colour(&s, 7, 7)),
+        (TrackPads::Split, COLOR_TRACKS_SPLIT)
+    );
+    assert_eq!(msg(&mut s), "TRACK PADS SPLIT");
+    assert_eq!(COLOR_TRACKS_SPLIT, 9);
+    acts(&mut s, pad(7, 7, 0));
+    acts(&mut s, pad(7, 7, 127));
+    assert_eq!(
+        (s.track_pads, colour(&s, 7, 7)),
         (TrackPads::Off, COLOR_MODE)
     );
     assert_eq!(msg(&mut s), "TRACK PADS OFF");
@@ -309,6 +317,47 @@ fn the_track_pads_in_select_choose_the_track() {
     empty(&acts(&mut s, pad(3, 0, 0)));
     assert_eq!(act(&mut s, pad(1, 1, 100)).unwrap().kind, ActKind::Select);
     assert_eq!(s.notes.track, 1);
+}
+
+/// SPLIT: tracks 1-8 (the upper row) play as in TRIGGER, tracks 9-16 (the
+/// bottom row) select as in SELECT.
+#[test]
+fn the_track_pads_in_split_trigger_the_upper_row_and_select_the_bottom_one() {
+    let mut s = fresh();
+    for _ in 0..3 {
+        switch_track_pads(&mut s);
+    }
+    assert_eq!((s.track_pads, s.notes.track), (TrackPads::Split, 0));
+    assert_eq!(
+        (colour(&s, 0, 1), colour(&s, 3, 1), colour(&s, 7, 1)),
+        (COLOR_TRACK_CURRENT, COLOR_TRIG_IDLE, COLOR_TRIG_IDLE)
+    );
+    assert_eq!(
+        (colour(&s, 0, 0), colour(&s, 7, 0)),
+        (COLOR_TRACK_IDLE, COLOR_TRACK_IDLE)
+    );
+    assert_eq!(
+        kind_note(act(&mut s, pad(2, 1, 100))),
+        Some((ActKind::TrackOn, 2, 0))
+    );
+    assert_eq!(s.notes.track, 0, "a trigger selects nothing");
+    assert_eq!(colour(&s, 2, 1), COLOR_TRACK_PLAYING);
+    assert_eq!(
+        kind_note(act(&mut s, pad(2, 1, 0))),
+        Some((ActKind::TrackOff, 2, 0))
+    );
+    let a = act(&mut s, pad(3, 0, 100)).unwrap();
+    assert_eq!((a.kind, a.track, s.notes.track), (ActKind::Select, 11, 11));
+    empty(&acts(&mut s, pad(3, 0, 0)));
+    assert_eq!(
+        (colour(&s, 3, 0), colour(&s, 0, 1), colour(&s, 4, 0)),
+        (COLOR_TRACK_CURRENT, COLOR_TRIG_IDLE, COLOR_TRACK_IDLE)
+    );
+    assert_eq!(
+        kind_note(act(&mut s, pad(5, 1, 90))),
+        Some((ActKind::TrackOn, 5, 0))
+    );
+    assert_eq!(s.notes.track, 11, "triggering keeps the selection");
 }
 
 #[test]

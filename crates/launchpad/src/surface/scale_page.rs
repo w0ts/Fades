@@ -11,8 +11,8 @@
 use super::messages::NOTE_NAME;
 use super::{
     AMBER, AMBER_THIRD, BLUE, BLUE_THIRD, COLOR_FIXED_VEL, COLOR_FIXED_VEL_OFF, COLOR_MODE,
-    COLOR_TRACK_IDLE, COLOR_TRIG_IDLE, GREEN, GREEN_THIRD, RED, RED_THIRD, SCALES_PER_PAGE,
-    Surface, TRACK_ROWS, TrackPads, byte,
+    COLOR_TRACK_IDLE, COLOR_TRACKS_SPLIT, COLOR_TRIG_IDLE, GREEN, GREEN_THIRD, RED, RED_THIRD,
+    SCALES_PER_PAGE, Surface, TRACK_ROWS, TrackPads, byte,
 };
 use crate::act::{Act, ActKind};
 use crate::lpx::frame::Ev;
@@ -201,6 +201,7 @@ impl Surface {
                 TrackPads::Off => COLOR_MODE,
                 TrackPads::Trigger => COLOR_TRIG_IDLE,
                 TrackPads::Select => COLOR_TRACK_IDLE,
+                TrackPads::Split => COLOR_TRACKS_SPLIT,
             },
             _ => 0,
         }

@@ -69,14 +69,15 @@ impl Surface {
     }
 
     /// A track pad of the bottom rows: TRIGGER plays the track's own
-    /// note, SELECT makes it the current track.
+    /// note, SELECT makes it the current track; SPLIT does the one on
+    /// tracks 1-8, the other on 9-16.
     pub(super) fn track_pad_event(&mut self, ev: Ev, out: &mut Vec<Act>) {
         let t = track_of_pad(ev.row, ev.col);
         if no_track(t) {
             return;
         }
         let bit = 1u16 << t;
-        if self.track_pads == TrackPads::Select && ev.value != 0 {
+        if !self.track_pads.triggers(t) && ev.value != 0 {
             let before = self.notes.track;
             self.note_used = true;
             self.notes.track = t;

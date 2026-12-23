@@ -58,7 +58,14 @@ impl Default for Prefs {
 }
 
 const LAYOUTS: [Layout; 3] = [Layout::Chromatic, Layout::Diatonic, Layout::Chords];
-const TRACK_PADS: [TrackPads; 3] = [TrackPads::Off, TrackPads::Trigger, TrackPads::Select];
+/// Stored as their place here: a new mode goes at the end, so an older
+/// stored value keeps its meaning.
+const TRACK_PADS: [TrackPads; 4] = [
+    TrackPads::Off,
+    TrackPads::Trigger,
+    TrackPads::Select,
+    TrackPads::Split,
+];
 const KINDS: [Kind; 2] = [Kind::Melodic, Kind::Drum];
 const VIEWS: [View; 9] = [
     View::Vol,

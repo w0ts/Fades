@@ -10,7 +10,7 @@ use super::{
     GREEN_THIRD, GRID_FLASH_MS, Mode, PADS, PINK, PINK_THIRD, RED, RED_THIRD, SELECT_MS,
     SIDE_DELETE, SIDE_GRID, SIDE_MUTE, SIDE_RECORD, SIDE_SOLO, SIDE_START_STOP, Surface,
     TOP_CAPTURE, TOP_CUSTOM, TOP_DOWN, TOP_LEFT, TOP_NOTE, TOP_RIGHT, TOP_SESSION, TOP_UP,
-    TRACK_ROWS, TrackPads, within,
+    TRACK_ROWS, within,
 };
 use crate::act::played;
 use crate::lpx::frame::{Frame, SIDE0, TOP0};
@@ -106,8 +106,8 @@ impl Surface {
             } else if self.mode == Mode::Palette {
                 self.palette_index(x, y)
             } else if y < TRACK_ROWS && track_rows {
-                let trig = self.track_pads == TrackPads::Trigger;
-                self.track_colour(track_of_pad(y, x), trig)
+                let t = track_of_pad(y, x);
+                self.track_colour(t, self.track_pads.triggers(t))
             } else {
                 let p = self.notes.pad(self.scale, x, y - shift.min(y));
                 let lit = p.note.is_some_and(|n| {

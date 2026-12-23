@@ -44,6 +44,31 @@ fn bytes_round_trip() {
 }
 
 #[test]
+fn split_is_stored_after_the_older_track_pad_modes() {
+    let p = changed();
+    let split = Prefs {
+        track_pads: TrackPads::Split,
+        ..p
+    };
+    let b = split.to_bytes();
+    assert_eq!(b[5], 3);
+    assert_eq!(Prefs::from_bytes(&b), split);
+    for (code, mode) in [
+        (0, TrackPads::Off),
+        (1, TrackPads::Trigger),
+        (2, TrackPads::Select),
+    ] {
+        let mut body = p.to_bytes()[..SIZE - 1].to_vec();
+        body[5] = code;
+        assert_eq!(
+            Prefs::from_bytes(&sealed(&body)).track_pads,
+            mode,
+            "a stored {code} keeps its meaning"
+        );
+    }
+}
+
+#[test]
 fn a_version_1_blob_is_read_with_fixed_velocity_off() {
     let v1 = sealed(&[1, 2, 0, 1, 5, 1, 1, 6, 1]);
     let q = Prefs::from_bytes(&v1);
@@ -79,7 +104,7 @@ fn a_blob_that_is_not_ours_is_all_defaults() {
 
 #[test]
 fn a_value_out_of_range_takes_that_settings_default_only() {
-    const LIMIT: [u8; 9] = [2, 1, 1, 6, 2, 1, 8, 1, 1];
+    const LIMIT: [u8; 9] = [2, 1, 1, 6, 3, 1, 8, 1, 1];
     let p = changed();
     let body = &p.to_bytes()[..SIZE - 1];
     for (field, limit) in LIMIT.iter().enumerate() {

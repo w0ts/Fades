@@ -34,6 +34,12 @@ pub const COLOR_TRACK_CURRENT: u8 = step::PAD_SELECTED;
 pub const COLOR_TRACK_PLAYING: u8 = step::PAD_PLAYED;
 /// The track pads in TRIGGER: yellow.
 pub const COLOR_TRIG_IDLE: u8 = step::PAD_PLAIN_TRIG;
+/// The track pads switch in SPLIT: amber, apart from Note mode's light
+/// blue, TRIGGER's yellow and SELECT's white.
+pub const COLOR_TRACKS_SPLIT: u8 = AMBER;
+/// SPLIT: the tracks below this (the upper track row) trigger, the others
+/// select.
+pub const SPLIT_TRIGGERS: u8 = 8;
 
 /// An arrow: green while its way is open, the third at the limit.
 pub const COLOR_ARROW_ON: u8 = GREEN;

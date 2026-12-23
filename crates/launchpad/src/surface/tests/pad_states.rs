@@ -96,6 +96,41 @@ fn select_pads_show_the_same_states_on_white() {
     );
 }
 
+/// SPLIT keeps the rule on each row, with that row's plain colour.
+#[test]
+fn split_pads_show_the_states_on_each_rows_colour() {
+    let mut s = fresh();
+    for _ in 0..3 {
+        switch_track_pads(&mut s);
+    }
+    s.tick(4000);
+    s.on_mixer(&MixerAnswer {
+        mute: 0x0202,
+        ..MixerAnswer::default()
+    });
+    s.on_live7(&Live7 {
+        p14_valid: 1,
+        cue_mode: CUE_DIM,
+        cue_mask: 0x0404,
+        ..Live7::default()
+    });
+    msg(&mut s);
+    assert_eq!(s.track_pads, TrackPads::Split);
+    assert_eq!((colour(&s, 1, 1), colour(&s, 1, 0)), (PAD_MUTED, PAD_MUTED));
+    assert_eq!((colour(&s, 2, 1), colour(&s, 2, 0)), (PAD_CUED, PAD_CUED));
+    assert_eq!(
+        (colour(&s, 4, 1), colour(&s, 4, 0)),
+        (COLOR_TRIG_IDLE, COLOR_TRACK_IDLE)
+    );
+    s.notes.track = 9;
+    assert_eq!(colour(&s, 1, 0), PAD_MUTED_SELECTED);
+    s.notes.track = 10;
+    assert_eq!(
+        (colour(&s, 2, 0), colour(&s, 1, 0)),
+        (PAD_CUED_SELECTED, PAD_MUTED)
+    );
+}
+
 #[test]
 fn scene_6_is_dim_red_with_nothing_muted() {
     let mut s = fresh();

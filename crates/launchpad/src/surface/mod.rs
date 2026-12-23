@@ -76,15 +76,19 @@ pub enum TrackPads {
     Trigger,
     /// A pad makes its track the current one; nothing sounds.
     Select,
+    /// The upper row (tracks 1-8) as `Trigger`, the bottom row (9-16) as
+    /// `Select`: drums on the first tracks, synths on the others.
+    Split,
 }
 
 impl TrackPads {
-    /// OFF, TRIGGER, SELECT, OFF ...
+    /// OFF, TRIGGER, SELECT, SPLIT, OFF ...
     fn next(self) -> Self {
         match self {
             Self::Off => Self::Trigger,
             Self::Trigger => Self::Select,
-            Self::Select => Self::Off,
+            Self::Select => Self::Split,
+            Self::Split => Self::Off,
         }
     }
 
@@ -93,7 +97,14 @@ impl TrackPads {
             Self::Off => "OFF",
             Self::Trigger => "TRIGGER",
             Self::Select => "SELECT",
+            Self::Split => "SPLIT",
         }
+    }
+
+    /// Track `t`'s pad plays the track (else it selects it, or with the
+    /// pads off only shows it).
+    fn triggers(self, t: u8) -> bool {
+        self == Self::Trigger || (self == Self::Split && t < SPLIT_TRIGGERS)
     }
 }
 
