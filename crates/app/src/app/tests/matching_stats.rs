@@ -232,7 +232,11 @@ fn a_click_on_the_next_it_shows_keeps_it_and_draws_again() {
     h.app.browser.open_matching();
     let list = painted(&mut h);
     let next = *find(&list, tr("Next")).expect("the pane's Next entry");
-    super::cues::click(&mut h, next + egui::vec2(4.0, 4.0), egui::PointerButton::Primary);
+    super::cues::click(
+        &mut h,
+        next + egui::vec2(4.0, 4.0),
+        egui::PointerButton::Primary,
+    );
     h.frame();
     assert!(h.app.browser.matching(), "Next still shows");
 }
