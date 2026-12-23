@@ -2682,9 +2682,32 @@ fn a_look_up_asked_while_one_runs_waits_on_the_tagging_page() {
     }
 }
 
+/// [`OneRelease`] that answers only once `open` is set: no answer can come
+/// before a test lets it.
+struct Gated {
+    open: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl fades_library::retag::client::Transport for Gated {
+    fn send(
+        &self,
+        request: &fades_library::retag::client::Request,
+    ) -> Result<fades_library::retag::client::Response, String> {
+        while !self.open.load(std::sync::atomic::Ordering::Acquire) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        OneRelease.send(request)
+    }
+}
+
 #[test]
 fn a_lookup_cut_short_goes_on_at_the_next_start() {
-    let (mut h, [a, b]) = retag_harness("retag-resume", std::sync::Arc::new(OneRelease));
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // No answer before the restart: the first run's thread outlives the
+    // job it is dropped with, and could store one on a busy machine.
+    let open = std::sync::Arc::new(AtomicBool::new(false));
+    let gated = Gated { open: open.clone() };
+    let (mut h, [a, b]) = retag_harness("retag-resume", std::sync::Arc::new(gated));
     h.app.browser.look_up(&[a, b]);
     // Closed before any answer came.
     h.app.browser.restart_lookups_for_tests();
@@ -2694,6 +2717,7 @@ fn a_lookup_cut_short_goes_on_at_the_next_start() {
         [a, b],
         "asked again at the start"
     );
+    open.store(true, Ordering::Release);
     h.until("the lookup ends", |app| !app.browser.retag_running());
     for id in [a, b] {
         let stored = h
