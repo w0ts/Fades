@@ -15,11 +15,13 @@
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+#[cfg(any(target_os = "macos", windows, test))]
 use sha2::{Digest, Sha256};
 
 /// The file's first line, up to its version.
 const MAGIC: &str = "FADES-SNAPSHOT ";
 /// The version this one writes.
+#[cfg(any(target_os = "macos", windows, test))]
 const VERSION: u32 = 1;
 /// The longest JSON line read.
 const MAX_META: usize = 64 * 1024;
@@ -92,6 +94,7 @@ impl Meta {
     }
 }
 
+#[cfg(any(target_os = "macos", windows, test))]
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     bytes.iter().fold(String::new(), |mut s, b| {
@@ -100,12 +103,14 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
+#[cfg(any(target_os = "macos", windows, test))]
 pub fn sha256(data: &[u8]) -> String {
     hex(&Sha256::digest(data))
 }
 
 /// The whole file for `meta` and the box's `data`; length and sum are set
 /// here.
+#[cfg(any(target_os = "macos", windows, test))]
 pub fn encode(meta: &Meta, data: &[u8]) -> Result<Vec<u8>, String> {
     let meta = Meta {
         bytes: data.len() as u64,
@@ -151,6 +156,7 @@ pub fn read_meta(start: &[u8]) -> Result<Meta, String> {
 
 /// The description and the box's bytes, checked against the length and
 /// sum the file states.
+#[cfg(any(target_os = "macos", windows, test))]
 pub fn decode(file: &[u8]) -> Result<(Meta, Vec<u8>), String> {
     let (meta, at) = head(file)?;
     let data = &file[at..];

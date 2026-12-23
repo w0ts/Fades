@@ -134,6 +134,7 @@ impl Store {
     /// Saves the box's bytes under `meta.name` in `meta.device_type`'s
     /// folder (a name already taken gets a number). Written whole first,
     /// then put in place.
+    #[cfg(any(target_os = "macos", windows, test))]
     pub fn save(&self, meta: &Meta, data: &[u8]) -> Result<PathBuf, String> {
         let root = self.root.as_ref().ok_or("snapshots are not kept here")?;
         let folder = root.join(file_safe(&meta.device_type));
@@ -146,6 +147,7 @@ impl Store {
     }
 
     /// A snapshot's description and bytes.
+    #[cfg(any(target_os = "macos", windows, test))]
     pub fn read(path: &Path) -> Result<(Meta, Vec<u8>), String> {
         fsnap::decode(&std::fs::read(path).map_err(|e| e.to_string())?)
     }

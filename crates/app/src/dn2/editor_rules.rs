@@ -4,6 +4,7 @@
 //! keyboard while the pointer is over it.
 
 use eframe::egui::{self, Id, LayerId};
+#[cfg(any(target_os = "macos", windows))]
 use fades_dn2::usb::BoxId;
 
 use super::{Link, Look, Path, path_for};
@@ -25,6 +26,7 @@ pub fn ready(look: &Look) -> bool {
 }
 
 /// What becomes of an editor made for `made_for` once the deck looks so.
+#[cfg(any(target_os = "macos", windows))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Next {
     /// It goes on.
@@ -39,6 +41,7 @@ pub enum Next {
 
 /// What becomes of an editor made for the box `made_for` while its deck
 /// looks like `look` (`None`: no longer a DN2 deck).
+#[cfg(any(target_os = "macos", windows))]
 pub fn next(made_for: &BoxId, look: Option<&Look>) -> Next {
     let Some(look) = look else {
         return Next::Drop;
@@ -66,6 +69,7 @@ fn layers_id() -> Id {
 
 /// The editor's popup and windows as drawn this frame (empty while it is
 /// closed): the next frame's keys go by them.
+#[cfg(any(target_os = "macos", windows))]
 pub fn set_layers(ctx: &egui::Context, layers: Vec<LayerId>) {
     ctx.data_mut(|d| d.insert_temp(layers_id(), layers));
 }
@@ -85,6 +89,7 @@ pub fn has_keys(ctx: &egui::Context) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(any(target_os = "macos", windows))]
     fn dn2() -> BoxId {
         BoxId {
             serial: "A1".into(),
@@ -92,6 +97,7 @@ mod tests {
         }
     }
 
+    #[cfg(any(target_os = "macos", windows))]
     fn syntakt() -> BoxId {
         let model = fades_dn2::usb::devices::DEVICES
             .iter()
@@ -104,6 +110,7 @@ mod tests {
         }
     }
 
+    #[cfg(any(target_os = "macos", windows))]
     fn look(chosen: BoxId, link: Link) -> Look {
         Look {
             boxes: vec![chosen.clone()],
@@ -113,6 +120,7 @@ mod tests {
         }
     }
 
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn only_a_digitone_ii_has_the_editor_and_it_opens_once_its_sound_comes_in() {
         let starting = look(dn2(), Link::Starting("Opening".into()));
@@ -129,6 +137,7 @@ mod tests {
         assert!(!offered(&Look::default()), "no box chosen");
     }
 
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn the_editor_goes_with_its_deck_and_its_box_and_rests_while_the_sound_is_away() {
         let id = dn2();

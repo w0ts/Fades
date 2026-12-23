@@ -7,6 +7,7 @@
 
 #[cfg(any(target_os = "macos", windows))]
 mod midi;
+#[cfg(any(target_os = "macos", windows, test))]
 pub mod ports;
 pub mod worker;
 

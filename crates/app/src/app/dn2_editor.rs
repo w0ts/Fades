@@ -39,8 +39,16 @@ impl App {
 #[cfg(not(any(target_os = "macos", windows)))]
 impl App {
     /// No editor here: the deck never offers it.
+    #[expect(
+        clippy::unused_self,
+        reason = "the same call as where the editor exists, so the app calls it on every system"
+    )]
     pub(crate) fn open_dn2_editor(&mut self, _deck: usize) {}
 
     /// No editor here: nothing to draw.
+    #[expect(
+        clippy::unused_self,
+        reason = "the same call as where the editor exists, so the app calls it on every system"
+    )]
     pub(crate) fn dn2_editor_window(&mut self, _ctx: &egui::Context) {}
 }

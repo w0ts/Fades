@@ -7,9 +7,11 @@
 
 use std::path::PathBuf;
 
+#[cfg(any(target_os = "macos", windows, test))]
 use fades_dn2::recall::job::Stage;
 use fades_dn2::usb::BoxId;
 
+#[cfg(any(target_os = "macos", windows, test))]
 use crate::i18n::tr;
 use crate::snapshots::fsnap::Meta;
 use crate::snapshots::{Facts, LoadPlan, Store, rules};
@@ -25,6 +27,7 @@ pub enum Work {
         fraction: Option<f32>,
     },
     /// It ended; something to say (a click on it clears it).
+    #[cfg(any(target_os = "macos", windows, test))]
     Note(String),
     Trouble(String),
 }
@@ -65,12 +68,14 @@ pub fn new_meta(name: &str, id: &BoxId, facts: &Facts, saved_at: u64) -> Meta {
 }
 
 /// What the deck says while the project comes in.
+#[cfg(any(target_os = "macos", windows, test))]
 pub fn copying_text(bytes: usize, total: usize) -> (String, Option<f32>) {
     let fraction = (total > 0).then(|| (bytes as f32 / total as f32).clamp(0.0, 1.0));
     (tr("Reading the box's project…").to_string(), fraction)
 }
 
 /// What the deck says at each stage of a load.
+#[cfg(any(target_os = "macos", windows, test))]
 pub fn loading_text(stage: Stage) -> String {
     match stage {
         Stage::Opening => tr("Asking the box to take the project…"),
@@ -83,6 +88,7 @@ pub fn loading_text(stage: Stage) -> String {
 /// How a load ended, for the deck. `differs`: what reads back otherwise
 /// than sent. A load that went well says nothing (the deck's title shows
 /// the snapshot); only differences are told.
+#[cfg(any(target_os = "macos", windows, test))]
 pub fn loaded_note(differs: Option<&str>) -> Work {
     match differs {
         None => Work::Idle,
@@ -95,10 +101,12 @@ pub fn loaded_note(differs: Option<&str>) -> Work {
 }
 
 /// What a snapshot job tells the deck.
+#[cfg(any(target_os = "macos", windows, test))]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Told {
     Work(Work),
     /// A snapshot was saved: the library lists it.
+    #[cfg(any(target_os = "macos", windows))]
     Saved,
     /// The snapshot of this name is now the box's project.
     Loaded(String),

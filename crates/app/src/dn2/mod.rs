@@ -34,6 +34,7 @@ pub mod line;
 pub mod master;
 #[cfg(any(target_os = "macos", windows))]
 mod name_ask;
+#[cfg(any(target_os = "macos", windows, test))]
 pub mod phase_log;
 #[cfg(any(target_os = "macos", windows))]
 mod port;
@@ -43,10 +44,12 @@ pub mod remembered;
 #[cfg(any(target_os = "macos", windows))]
 mod session;
 pub mod snapshot_job;
+#[cfg(any(target_os = "macos", windows, test))]
 pub mod watch_log;
 
 use snapshot_job::Work;
 
+#[cfg(any(target_os = "macos", windows, test))]
 /// Whether a MIDI port's name is a DN2's ("Elektron Digitone II", maybe
 /// with a port number).
 pub fn is_dn2_port(name: &str) -> bool {
@@ -122,10 +125,12 @@ pub enum Link {
     #[default]
     Off,
     /// Switching the DN2's mode, opening the box's audio.
+    #[cfg(any(target_os = "macos", windows, test))]
     Starting(String),
     /// Its sound comes in.
     Playing,
     /// Something is in the way, in plain words.
+    #[cfg(any(target_os = "macos", windows, test))]
     Trouble(String),
 }
 
@@ -160,6 +165,7 @@ pub fn plays_here(id: &BoxId, own_usb: bool) -> bool {
     own_usb || path_for(id) == Path::Dn2d
 }
 
+#[cfg(any(target_os = "macos", windows, test))]
 /// What the deck says while another program holds its DN2 (it plays it
 /// here by itself once that program lets it go).
 pub fn held_by(holder: &str) -> Link {
@@ -308,6 +314,7 @@ impl Look {
         }
         match &self.link {
             Link::Off | Link::Playing => String::new(),
+            #[cfg(any(target_os = "macos", windows, test))]
             Link::Starting(what) | Link::Trouble(what) => what.clone(),
         }
     }
@@ -378,6 +385,7 @@ pub struct Runtime {
     #[cfg(any(target_os = "macos", windows))]
     sessions: [Option<session::Session>; DECKS],
     /// The output the decks were built for (rate, usual block).
+    #[cfg(any(target_os = "macos", windows))]
     output: Option<(u32, u32)>,
     /// Never looks at USB or the MIDI ports nor starts a session: the tests' app,
     /// which must not touch a DN2 that is plugged in.
@@ -452,6 +460,13 @@ impl Runtime {
             .find_map(|d| self.line(d).map(|l| (d, l)))
     }
 
+    #[cfg_attr(
+        not(any(target_os = "macos", windows, test)),
+        expect(
+            clippy::unused_self,
+            reason = "no box has a MIDI port here: the same call as where a session has one"
+        )
+    )]
     fn line(&self, d: usize) -> Option<std::sync::Arc<dyn line::Dn2Line>> {
         #[cfg(test)]
         if let Some(l) = &self.test_lines[d] {
@@ -479,8 +494,8 @@ impl Runtime {
 
     /// The app quits: every DN2 goes back to its own mode before the app
     /// is gone.
+    #[cfg(any(target_os = "macos", windows))]
     pub fn leave(&mut self) {
-        #[cfg(any(target_os = "macos", windows))]
         for session in self.sessions.iter_mut().filter_map(Option::take) {
             session.finish();
         }
@@ -629,11 +644,13 @@ impl Runtime {
     }
 
     /// What deck `d`'s snapshot job told.
+    #[cfg(any(target_os = "macos", windows, test))]
     pub fn take_told(&mut self, d: usize, told: snapshot_job::Told) {
         if d >= DECKS {
             return;
         }
         match told {
+            #[cfg(any(target_os = "macos", windows))]
             snapshot_job::Told::Saved => self.saved = true,
             snapshot_job::Told::Work(work) => self.work[d] = work,
             snapshot_job::Told::Loaded(name) => self.loaded[d] = Some(name),
@@ -711,6 +728,7 @@ impl Runtime {
     }
 
     /// What deck `d` shows about its box, from its session.
+    #[cfg(any(target_os = "macos", windows, test))]
     fn take_link(&mut self, d: usize, link: Link) {
         if let Some(slot) = self.links.get_mut(d) {
             *slot = link;
@@ -746,18 +764,11 @@ impl Runtime {
     /// Once per frame: what the watch saw, what the sessions built. The
     /// commands for the engine are returned. `output`: the sound card's
     /// rate and usual block.
+    #[cfg(any(target_os = "macos", windows))]
     pub fn poll(&mut self, output: Option<(u32, u32)>) -> Vec<Command> {
-        #[cfg(any(target_os = "macos", windows))]
-        {
-            let mut out = Vec::new();
-            self.poll_boxes(output, &mut out);
-            out
-        }
-        #[cfg(not(any(target_os = "macos", windows)))]
-        {
-            let _ = output;
-            Vec::new()
-        }
+        let mut out = Vec::new();
+        self.poll_boxes(output, &mut out);
+        out
     }
 
     /// Makes deck `d` an Overbridge deck, or a track deck again. A new

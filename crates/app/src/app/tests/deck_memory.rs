@@ -30,6 +30,7 @@ fn syntakt() -> BoxId {
 
 /// The app started again with the settings `h` saves, these boxes plugged
 /// in.
+#[cfg(any(target_os = "macos", windows))]
 fn restarted(h: &mut Harness, name: &str, plugged: Vec<BoxId>) -> Harness {
     keep_status(h);
     let text = h.app.settings.to_json().expect("saves");
@@ -73,6 +74,7 @@ fn set_up(name: &str) -> Harness {
     h
 }
 
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn a_layout_switch_and_a_restart_keep_each_deck_s_type_input_and_box() {
     let mut h = set_up("deck-memory");
@@ -105,6 +107,7 @@ fn a_layout_switch_and_a_restart_keep_each_deck_s_type_input_and_box() {
     assert_eq!(again.app.deck_type(2), DeckType::Track);
 }
 
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn a_box_not_plugged_in_at_start_is_waited_for_and_named() {
     let mut h = set_up("deck-memory-unplugged");

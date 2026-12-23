@@ -14,11 +14,13 @@ pub trait Dn2Line: Send + Sync + std::fmt::Debug {
     /// nobody listens any more). `to` runs on the port's own thread.
     fn listen(&self, to: Option<Listener>);
     /// The port is open.
+    #[cfg(any(target_os = "macos", windows))]
     fn is_open(&self) -> bool;
 }
 
 /// Whether a message from the DN2 is one a listener hears: a `SysEx` or a
 /// transport real-time byte (clock, start, continue, stop).
+#[cfg(any(target_os = "macos", windows, test))]
 pub fn heard(message: &[u8]) -> bool {
     matches!(message.first(), Some(0xF0 | 0xF8 | 0xFA | 0xFB | 0xFC))
 }

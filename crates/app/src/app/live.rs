@@ -7,6 +7,7 @@ use crate::sample_view::DeckKind;
 
 const NO_INPUT: (u16, u16) = (u16::MAX, u16::MAX);
 /// The block a DN2 deck is sized for when the sound card does not say.
+#[cfg(any(target_os = "macos", windows))]
 const DN2_BLOCK: u32 = 512;
 
 impl App {
@@ -130,12 +131,15 @@ impl App {
     /// The DN2 decks' news, once a frame: decks built for the engine, what
     /// each deck shows, whether a DN2 is there to offer.
     pub(crate) fn poll_dn2(&mut self) {
-        let output = self.engine.as_ref().ok().map(|e| {
-            let info = e.info();
-            (info.sample_rate, info.buffer_frames.unwrap_or(DN2_BLOCK))
-        });
-        let commands = self.dn2.poll(output);
-        self.outbox.extend(commands);
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            let output = self.engine.as_ref().ok().map(|e| {
+                let info = e.info();
+                (info.sample_rate, info.buffer_frames.unwrap_or(DN2_BLOCK))
+            });
+            let commands = self.dn2.poll(output);
+            self.outbox.extend(commands);
+        }
         self.poll_box_snapshots();
         let offered = self.dn2.available();
         let latencies = self.engine.as_mut().ok().map(|e| {

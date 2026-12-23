@@ -124,11 +124,13 @@ pub fn display_name(id: &BoxId, known: Option<&str>) -> String {
 }
 
 /// The most characters a box's own name has (the box keeps 31).
+#[cfg(any(target_os = "macos", windows, test))]
 pub const NAME_MAX: usize = 31;
 
 /// What a name a box `model` tells becomes on the deck: trimmed and cut to
 /// `NAME_MAX` characters; none when it is empty or the model's own name
 /// (the box was given no name of its own).
+#[cfg(any(target_os = "macos", windows, test))]
 pub fn own_name(told: &str, model: &str) -> Option<String> {
     let name: String = told.trim().chars().take(NAME_MAX).collect();
     let name = name.trim_end();

@@ -83,6 +83,7 @@ impl PhaseLog {
     }
 
     /// A new deck: its counts start at 0.
+    #[cfg(any(target_os = "macos", windows))]
     pub fn new_deck(&mut self) {
         *self = Self::default();
     }

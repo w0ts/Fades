@@ -27,6 +27,7 @@ const LONGEST_SLEEP: Duration = Duration::from_millis(100);
 #[derive(Debug)]
 pub enum Event {
     /// A message from the Launchpad.
+    #[cfg(any(target_os = "macos", windows, test))]
     Pad(Vec<u8>),
     /// A message from the box.
     Dn2(Vec<u8>),
@@ -133,6 +134,7 @@ impl Worker {
     fn take(&mut self, event: Event) {
         let now = self.now_ms();
         match event {
+            #[cfg(any(target_os = "macos", windows, test))]
             Event::Pad(msg) => {
                 if let Some(run) = &mut self.running {
                     run.host.from_pad(&msg, now);

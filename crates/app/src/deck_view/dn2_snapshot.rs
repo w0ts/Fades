@@ -41,6 +41,7 @@ fn line(work: &Work) -> Option<(String, toolkit::ink::Ink)> {
             fraction.map_or_else(|| text.clone(), |f| format!("{text} {:.0} %", f * 100.0)),
             Ink::Dim,
         )),
+        #[cfg(any(target_os = "macos", windows, test))]
         Work::Note(text) => Some((text.clone(), Ink::Text)),
         Work::Trouble(text) => Some((text.clone(), Ink::Danger)),
     }

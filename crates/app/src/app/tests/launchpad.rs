@@ -53,6 +53,7 @@ impl Dn2Line for FakeLine {
     fn listen(&self, to: Option<Listener>) {
         *self.listener.lock().unwrap_or_else(PoisonError::into_inner) = to;
     }
+    #[cfg(any(target_os = "macos", windows))]
     fn is_open(&self) -> bool {
         true
     }
