@@ -30,6 +30,7 @@
 mod chord;
 mod frame;
 mod loops;
+mod pad_colour;
 mod pages;
 mod playhead;
 mod press;
@@ -42,6 +43,11 @@ use crate::act::{PUSH_LIGHT_MS, Recent};
 use crate::live::types::{CHORD_NOTES, PAGE_STEPS, Page, Step};
 use crate::note::{Notes, Scale};
 
+pub use pad_colour::{
+    Mark, PAD_CUED, PAD_CUED_PLAYED, PAD_CUED_SELECTED, PAD_MUTED, PAD_MUTED_PLAYED,
+    PAD_MUTED_SELECTED, PAD_PLAIN, PAD_PLAIN_TRIG, PAD_PLAYED, PAD_SELECTED, PadState,
+    track_pad_colour,
+};
 pub use view::loop_valid;
 
 /// The steps the 4 top rows show.
@@ -94,17 +100,13 @@ pub const COLOR_ON: u8 = 21;
 pub const COLOR_OFF: u8 = 1;
 /// WHITE: the step that just played, the picked key, the step held.
 pub const COLOR_HEAD: u8 = 3;
-/// The drum quadrant: every track YELLOW, the track the steps show GREEN,
-/// a pad that is down or a track that plays RED.
-pub const COLOR_TRACK_IDLE: u8 = 13;
-pub const COLOR_TRACK_CURRENT: u8 = 21;
+/// RED: a melodic key that is down or plays, a refused loop range. (The
+/// drum quadrant's 16 tracks: `track_pad_colour`.)
 pub const COLOR_TRACK_PLAYING: u8 = 5;
 /// red at a third: a muted track pad, a muted step; the current track muted
 /// red at half.
 pub const COLOR_MUTED: u8 = 7;
 pub const COLOR_MUTED_CURRENT: u8 = 6;
-/// PURPLE: a cued drum track pad while scene 7 (cue) is held.
-pub const COLOR_CUED: u8 = 48;
 /// BLUE: the playhead on a step without a trig; RED on one that plays.
 pub const COLOR_PLAYHEAD: u8 = 45;
 pub const COLOR_PLAYHEAD_NOTE: u8 = 5;
@@ -201,10 +203,10 @@ pub struct Ctx<'a> {
     pub recent: &'a [Recent],
     pub unit: Unit,
     pub held: Button,
-    /// Bit t: track t is muted (its pad shows `COLOR_MUTED`).
+    /// Bit t: track t is muted (its pad red: `track_pad_colour`).
     pub mute: u32,
-    /// Bit t: track t is cued and scene 7 (cue) is held: its pad shows
-    /// `COLOR_CUED`; 0 while it is not held.
+    /// Bit t: track t is cued, as the Digitone reports its cue (its pad
+    /// purple: `track_pad_colour`, held or not); 0 without its cue.
     pub cue: u32,
 }
 

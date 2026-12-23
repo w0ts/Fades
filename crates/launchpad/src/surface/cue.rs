@@ -47,9 +47,10 @@ impl Surface {
         self.mix.set_cue_single(!ok);
     }
 
-    /// Bit t: track t is cued, while scene 7 (cue) is held; else 0.
+    /// Bit t: track t is cued, while the Digitone reports its cue (held
+    /// or not: the track pads show it); else 0.
     pub(super) fn cue_shown(&self) -> u32 {
-        if self.cue_on {
+        if self.mix.cue_unit() {
             u32::from(self.mix.cue_mask())
         } else {
             0

@@ -1,10 +1,10 @@
 //! The 64 pads' lights.
 
 use super::{
-    BLOCK, COLOR_CHORD, COLOR_CUED, COLOR_HEAD, COLOR_MUTED, COLOR_MUTED_CURRENT, COLOR_OFF,
-    COLOR_ON, COLOR_PAGE_LOOP, COLOR_PAGE_ON, COLOR_PAGE_PLAY, COLOR_PLAYHEAD, COLOR_PLAYHEAD_NOTE,
-    COLOR_SECTION, COLOR_TRACK_CURRENT, COLOR_TRACK_IDLE, COLOR_TRACK_PLAYING, Ctx, HEAD_MS, Kind,
-    LOOP_PAD_X, QUAD, REFUSE_MS, STALE_MS, STEP_ROWS_FROM, Steps, byte,
+    BLOCK, COLOR_CHORD, COLOR_HEAD, COLOR_MUTED, COLOR_OFF, COLOR_ON, COLOR_PAGE_LOOP,
+    COLOR_PAGE_ON, COLOR_PAGE_PLAY, COLOR_PLAYHEAD, COLOR_PLAYHEAD_NOTE, COLOR_SECTION,
+    COLOR_TRACK_PLAYING, Ctx, HEAD_MS, Kind, LOOP_PAD_X, Mark, PAD_PLAIN, PadState, QUAD,
+    REFUSE_MS, STALE_MS, STEP_ROWS_FROM, Steps, byte, track_pad_colour,
 };
 use crate::act::played;
 use crate::live::types::PAGE_STEPS;
@@ -77,24 +77,16 @@ impl Steps {
         }
     }
 
-    /// A drum track pad: muted, down or playing, current, idle.
+    /// A drum track pad (`track_pad_colour`): muted, cued, the track the
+    /// steps show, plain WHITE; a pad that is down or a track that plays
+    /// full.
     fn track_colour(&self, c: &Ctx, track: u8) -> u8 {
-        let current = track == c.notes.track;
-        if (c.cue >> track) & 1 != 0 {
-            COLOR_CUED
-        } else if (c.mute >> track) & 1 != 0 {
-            if current {
-                COLOR_MUTED_CURRENT
-            } else {
-                COLOR_MUTED
-            }
-        } else if self.track_held & (1 << track) != 0 || played(c.recent, c.now_ms, track, None) {
-            COLOR_TRACK_PLAYING
-        } else if current {
-            COLOR_TRACK_CURRENT
-        } else {
-            COLOR_TRACK_IDLE
-        }
+        let state = PadState {
+            mark: Mark::of((c.mute >> track) & 1 != 0, (c.cue >> track) & 1 != 0),
+            selected: track == c.notes.track,
+            played: self.track_held & (1 << track) != 0 || played(c.recent, c.now_ms, track, None),
+        };
+        track_pad_colour(state, PAD_PLAIN)
     }
 
     /// A melodic key: in the held step's chord, down or playing, picked,

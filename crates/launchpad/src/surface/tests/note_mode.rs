@@ -271,11 +271,11 @@ fn the_track_pads_switch_goes_off_trigger_select() {
     assert_eq!(msg(&mut s), "TRACK PADS OFF");
     let colours = (
         COLOR_TRIG_IDLE,
-        COLOR_TRIG_CURRENT,
-        COLOR_TRIG_PLAYING,
+        COLOR_TRACK_CURRENT,
+        COLOR_TRACK_PLAYING,
         COLOR_TRACK_IDLE,
     );
-    assert_eq!(colours, (13, 21, 5, 3));
+    assert_eq!(colours, (13, 9, 21, 3));
 }
 
 #[test]
@@ -333,7 +333,7 @@ fn the_track_pads_in_trigger_play_each_tracks_own_note() {
     assert_eq!(act(&mut s, pad(3, 0, 0)).unwrap().track, 11);
     assert_eq!(
         (colour(&s, 3, 0), colour(&s, 0, 1)),
-        (COLOR_TRIG_IDLE, COLOR_TRIG_CURRENT)
+        (COLOR_TRIG_IDLE, COLOR_TRACK_CURRENT)
     );
     assert_eq!(colour(&s, 5, 1), COLOR_TRIG_IDLE);
 }
@@ -458,10 +458,10 @@ fn the_overlay_over_the_track_pads_goes_and_they_stay() {
     acts(&mut s, top(TOP_RIGHT, 127));
     assert_eq!(
         (colour(&s, 1, 1), colour(&s, 0, 1)),
-        (COLOR_TRIG_CURRENT, COLOR_TRIG_IDLE)
+        (COLOR_TRACK_CURRENT, COLOR_TRIG_IDLE)
     );
     s.tick(2000 + SELECT_MS);
-    assert_eq!(colour(&s, 1, 1), COLOR_TRIG_CURRENT);
+    assert_eq!(colour(&s, 1, 1), COLOR_TRACK_CURRENT);
 }
 
 #[test]

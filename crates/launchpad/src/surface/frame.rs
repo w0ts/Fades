@@ -6,18 +6,17 @@ use super::{
     COLOR_ARROW_OFF, COLOR_ARROW_ON, COLOR_CUE, COLOR_CUE_DIM, COLOR_CUSTOM_DRUM,
     COLOR_CUSTOM_DRUM_DIM, COLOR_CUSTOM_MELODIC, COLOR_CUSTOM_MELODIC_DIM, COLOR_FOLLOW_OFF,
     COLOR_FOLLOW_ON, COLOR_GRID, COLOR_GRID_DIM, COLOR_MODE, COLOR_MODE_DIM, COLOR_MUTE,
-    COLOR_MUTE_DIM, COLOR_MUTED_CURRENT, COLOR_MUTED_PAD, COLOR_PALETTE_OFF, COLOR_PALETTE_ON,
-    COLOR_TRACK_CURRENT, COLOR_TRACK_IDLE, COLOR_TRACK_PLAYING, COLOR_TRIG_CURRENT,
-    COLOR_TRIG_IDLE, GREEN, GREEN_THIRD, GRID_FLASH_MS, Mode, PADS, PINK, PINK_THIRD, RED,
-    RED_THIRD, SELECT_MS, SIDE_DELETE, SIDE_GRID, SIDE_MUTE, SIDE_RECORD, SIDE_SOLO,
-    SIDE_START_STOP, Surface, TOP_CAPTURE, TOP_CUSTOM, TOP_DOWN, TOP_LEFT, TOP_NOTE, TOP_RIGHT,
-    TOP_SESSION, TOP_UP, TRACK_ROWS, TrackPads, within,
+    COLOR_MUTE_DIM, COLOR_PALETTE_OFF, COLOR_PALETTE_ON, COLOR_TRACK_IDLE, COLOR_TRIG_IDLE, GREEN,
+    GREEN_THIRD, GRID_FLASH_MS, Mode, PADS, PINK, PINK_THIRD, RED, RED_THIRD, SELECT_MS,
+    SIDE_DELETE, SIDE_GRID, SIDE_MUTE, SIDE_RECORD, SIDE_SOLO, SIDE_START_STOP, Surface,
+    TOP_CAPTURE, TOP_CUSTOM, TOP_DOWN, TOP_LEFT, TOP_NOTE, TOP_RIGHT, TOP_SESSION, TOP_UP,
+    TRACK_ROWS, TrackPads, within,
 };
 use crate::act::played;
 use crate::lpx::frame::{Frame, SIDE0, TOP0};
 use crate::mixer::{BANKS, COLOR_BUTTON, COLOR_BUTTON_DIM};
 use crate::note;
-use crate::step::Kind;
+use crate::step::{Kind, Mark, PadState, track_pad_colour};
 
 fn on_off(on: bool, on_colour: u8, off_colour: u8) -> u8 {
     if on { on_colour } else { off_colour }
@@ -65,31 +64,26 @@ impl Surface {
         self.push && played(&self.recent, self.now_ms, track, note)
     }
 
-    /// A track pad: muted dim red; sounding (or down) red; the current one
-    /// amber (`trig`: the drum quadrant's colours); the rest white.
+    /// A track pad (`step::track_pad_colour`): muted, cued, the current
+    /// track, plain (`trig`: TRIGGER's yellow, else white); one that sounds
+    /// (or whose pad is down) full.
     pub(super) fn track_colour(&self, t: u8, trig: bool) -> u8 {
         if no_track(t) {
             return 0;
         }
-        if self.cue_shown() >> t & 1 != 0 {
-            return COLOR_CUE; // scene 7 (cue) held: the cued tracks
-        }
-        if self.mix.muted(t) {
-            return if t == self.notes.track {
-                COLOR_MUTED_CURRENT
+        let state = PadState {
+            mark: Mark::of(self.mix.muted(t), self.cue_shown() >> t & 1 != 0),
+            selected: t == self.notes.track,
+            played: self.track_held >> t & 1 != 0 || self.pushed(t, None),
+        };
+        track_pad_colour(
+            state,
+            if trig {
+                COLOR_TRIG_IDLE
             } else {
-                COLOR_MUTED_PAD
-            };
-        }
-        if self.track_held >> t & 1 != 0 || self.pushed(t, None) {
-            return COLOR_TRACK_PLAYING;
-        }
-        match (t == self.notes.track, trig) {
-            (true, true) => COLOR_TRIG_CURRENT,
-            (true, false) => COLOR_TRACK_CURRENT,
-            (false, true) => COLOR_TRIG_IDLE,
-            (false, false) => COLOR_TRACK_IDLE,
-        }
+                COLOR_TRACK_IDLE
+            },
+        )
     }
 
     /// The 64 pads in Note mode, on the scale page and in the colour
@@ -186,7 +180,8 @@ impl Surface {
                 on_off(flash, COLOR_GRID, COLOR_GRID_DIM),
             );
         }
-        let mute = on_off(self.mute_on, COLOR_MUTE, COLOR_MUTE_DIM);
+        let muting = self.mute_on || self.mix.mute_mask() != 0; // (full as scene 7 with a cue)
+        let mute = on_off(muting, COLOR_MUTE, COLOR_MUTE_DIM);
         set(f, side(SIDE_MUTE), mute);
         let cued = self.mix.cue_unit() && self.mix.cue_mask() != 0; // (scene 7 is the cue, never solo)
         set(f, side(SIDE_SOLO), on_off(cued, COLOR_CUE, COLOR_CUE_DIM));

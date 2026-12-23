@@ -26,15 +26,14 @@ pub const COLOR_CUSTOM_DRUM_DIM: u8 = 15;
 pub const COLOR_FIXED_VEL: u8 = AMBER;
 pub const COLOR_FIXED_VEL_OFF: u8 = AMBER_THIRD;
 
-/// The track pads: every track white, the current one amber, one that
-/// sounds (or whose pad is down) red.
-pub const COLOR_TRACK_IDLE: u8 = 3;
-pub const COLOR_TRACK_CURRENT: u8 = 9;
-pub const COLOR_TRACK_PLAYING: u8 = 5;
-/// The track pads in TRIGGER: the drum quadrant's colours.
-pub const COLOR_TRIG_IDLE: u8 = 13;
-pub const COLOR_TRIG_CURRENT: u8 = 21;
-pub const COLOR_TRIG_PLAYING: u8 = 5;
+/// The track pads (`step::track_pad_colour`): every track white (yellow in
+/// TRIGGER), the current one amber, one that sounds (or whose pad is down)
+/// green; muted red and cued purple at three levels.
+pub const COLOR_TRACK_IDLE: u8 = step::PAD_PLAIN;
+pub const COLOR_TRACK_CURRENT: u8 = step::PAD_SELECTED;
+pub const COLOR_TRACK_PLAYING: u8 = step::PAD_PLAYED;
+/// The track pads in TRIGGER: yellow.
+pub const COLOR_TRIG_IDLE: u8 = step::PAD_PLAIN_TRIG;
 
 /// An arrow: green while its way is open, the third at the limit.
 pub const COLOR_ARROW_ON: u8 = GREEN;
@@ -53,21 +52,22 @@ pub const COLOR_PALETTE_OFF: u8 = 1;
 /// Scene 3, grid speed: purple for a moment after a press.
 pub const COLOR_GRID: u8 = 48;
 pub const COLOR_GRID_DIM: u8 = 51;
-/// Scene 6, Mute: yellow while held.
-pub const COLOR_MUTE: u8 = 13;
-pub const COLOR_MUTE_DIM: u8 = 15;
+/// Scene 6, Mute: red (the muted pads' hue), full while held or while a
+/// track is muted, its third otherwise.
+pub const COLOR_MUTE: u8 = 5;
+pub const COLOR_MUTE_DIM: u8 = 7;
 /// Scene 7, Solo: the mixer's solo blue while the current track is
 /// soloed.
 pub const COLOR_SOLO: u8 = mixer::COLOR_SOLO;
 pub const COLOR_SOLO_DIM: u8 = mixer::COLOR_NOSOLO;
 /// Scene 7 as the cue (the Digitone has the track cue): purple while a
-/// track is cued, its third while none is; held, the cued track pads are
-/// purple too. The mixer's solo pads that cue share it.
+/// track is cued, its third while none is; the cued track pads are purple
+/// too (`step::track_pad_colour`). The mixer's solo pads that cue share it.
 pub const COLOR_CUE: u8 = mixer::COLOR_SOLO_CUE;
 pub const COLOR_CUE_DIM: u8 = mixer::COLOR_SOLO_NOCUE;
 /// A muted track pad; the muted current one.
-pub const COLOR_MUTED_PAD: u8 = step::COLOR_MUTED;
-pub const COLOR_MUTED_CURRENT: u8 = step::COLOR_MUTED_CURRENT;
+pub const COLOR_MUTED_PAD: u8 = step::PAD_MUTED;
+pub const COLOR_MUTED_CURRENT: u8 = step::PAD_MUTED_SELECTED;
 
 // ---- places ----
 

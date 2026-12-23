@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::live::types::{Mixer as MixerAnswer, StepOp};
-use crate::step::{COLOR_MUTED, COLOR_TRACK_CURRENT as STEP_TRACK_CURRENT, Kind};
+use crate::step::{COLOR_MUTED, Kind, PAD_SELECTED as STEP_TRACK_CURRENT};
 
 fn mixer_with(mute: u32, solo: u32) -> MixerAnswer {
     MixerAnswer {
@@ -23,7 +23,7 @@ fn the_buttons_and_their_colours() {
     assert_eq!((SIDE_GRID, SIDE_MUTE, SIDE_SOLO), (2, 5, 6));
     assert_eq!(
         (COLOR_MUTE, COLOR_MUTE_DIM, COLOR_SOLO, COLOR_SOLO_DIM),
-        (13, 15, 45, 47)
+        (5, 7, 45, 47)
     );
     assert_eq!((COLOR_GRID, COLOR_GRID_DIM), (48, 51));
     assert_eq!((COLOR_MUTED_PAD, COLOR_MUTED_CURRENT), (7, 6));

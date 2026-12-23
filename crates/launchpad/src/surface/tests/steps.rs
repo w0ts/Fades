@@ -83,7 +83,7 @@ fn a_step_press_in_the_surface() {
     assert_eq!((colour(&s, 1, 7), colour(&s, 0, 7)), (COLOR_ON, COLOR_ON));
     assert_eq!(colour(&s, 2, 7), COLOR_OFF);
     acts(&mut s, top(TOP_CUSTOM, 127));
-    assert_eq!(colour(&s, 0, 3), crate::step::COLOR_TRACK_CURRENT);
+    assert_eq!(colour(&s, 0, 3), crate::step::PAD_SELECTED);
     acts(&mut s, top(TOP_NOTE, 127));
     assert_eq!(colour(&s, 7, 7), COLOR_MODE);
     s.tick(TAP_MS);
@@ -191,9 +191,9 @@ fn the_playhead_and_the_flashes_reach_the_step_pads() {
     assert_eq!(s.step_kind, Kind::Drum);
     s.tick(1000);
     s.on_push(&[played(0, 3, 50)]);
-    assert_eq!(colour(&s, 0, 3), crate::step::COLOR_TRACK_PLAYING);
+    assert_eq!(colour(&s, 0, 3), crate::step::PAD_PLAYED);
     s.tick(1000 + HEAD_MS);
-    assert_eq!(colour(&s, 0, 3), crate::step::COLOR_TRACK_CURRENT);
+    assert_eq!(colour(&s, 0, 3), crate::step::PAD_SELECTED);
 }
 
 #[test]

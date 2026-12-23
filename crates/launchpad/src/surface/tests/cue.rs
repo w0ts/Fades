@@ -5,7 +5,7 @@
 use super::*;
 use crate::live::types::{CUE_DIM, CUE_OFF, Live7, Mixer as MixerAnswer};
 use crate::mixer::{COLOR_CUE as MIX_COLOR_CUE, COLOR_SOLO_CUE, COLOR_SOLO_NOCUE};
-use crate::step::{COLOR_CUED, Kind};
+use crate::step::{Kind, PAD_CUED as COLOR_CUED, PAD_CUED_SELECTED};
 
 /// Live at 4 s, the masks known, the Digitone's cue with `mask` cued.
 fn with_cue(mask: u16) -> Surface {
@@ -30,7 +30,7 @@ fn cue_of(a: Act) -> (u16, u8) {
 #[test]
 fn the_cue_colours_are_the_purple_pair() {
     assert_eq!((COLOR_CUE, COLOR_CUE_DIM), (48, 51));
-    assert_eq!((COLOR_SOLO_CUE, COLOR_SOLO_NOCUE, COLOR_CUED), (48, 51, 48));
+    assert_eq!((COLOR_SOLO_CUE, COLOR_SOLO_NOCUE, COLOR_CUED), (48, 51, 51));
 }
 
 #[test]
@@ -43,7 +43,7 @@ fn scene_7_held_cues_note_mode_track_pads_and_a_tap_never_solos() {
     assert_eq!(cue_of(a), (0x0004, CUE_DIM));
     assert_eq!(msg(&mut s), "CUE TRACK 3");
     acts(&mut s, pad(2, 1, 0));
-    assert_eq!(colour(&s, 2, 1), COLOR_CUE);
+    assert_eq!(colour(&s, 2, 1), COLOR_CUED);
     assert_eq!(cue_of(act(&mut s, pad(1, 0, 127)).unwrap()).0, 0x0204);
     assert_eq!(msg(&mut s), "CUE TRACK 10");
     acts(&mut s, pad(1, 0, 0));
@@ -70,14 +70,18 @@ fn scene_7_held_cues_the_drum_step_modes_track_pads() {
     acts(&mut s, top(TOP_CUSTOM, 127));
     assert_eq!(s.step_kind, Kind::Drum);
     acts(&mut s, side(SIDE_SOLO, 127));
-    assert_eq!(colour(&s, 0, 3), COLOR_CUED);
+    assert_eq!(
+        colour(&s, 0, 3),
+        PAD_CUED_SELECTED,
+        "track 1 is the current one"
+    );
     let a = act(&mut s, pad(1, 3, 127)).unwrap();
     assert_eq!(cue_of(a).0, 0x0003);
     assert_eq!(s.notes.track, 0, "the pad neither selects nor plays");
     assert_eq!(colour(&s, 1, 3), COLOR_CUED);
     acts(&mut s, pad(1, 3, 0));
     empty(&acts(&mut s, side(SIDE_SOLO, 0)));
-    assert_ne!(colour(&s, 1, 3), COLOR_CUED);
+    assert_eq!(colour(&s, 1, 3), COLOR_CUED, "let go: still shown");
 }
 
 #[test]

@@ -4,8 +4,8 @@ use super::{NONE, Rig};
 use crate::act::ActKind;
 use crate::note::{COLOR_HIGHLIGHT, COLOR_IN_SCALE, COLOR_ROOT, Layout};
 use crate::step::{
-    COLOR_HEAD, COLOR_MUTED, COLOR_MUTED_CURRENT, COLOR_TRACK_CURRENT, COLOR_TRACK_IDLE,
-    COLOR_TRACK_PLAYING, HEAD_MS, Kind,
+    COLOR_HEAD, COLOR_MUTED, COLOR_MUTED_CURRENT, COLOR_TRACK_PLAYING, HEAD_MS, Kind, PAD_PLAIN,
+    PAD_PLAYED, PAD_SELECTED,
 };
 
 #[test]
@@ -78,18 +78,15 @@ fn the_drum_quadrant_only_selects_while_the_transport_runs() {
 #[test]
 fn the_drum_quadrant_lights() {
     let mut r = Rig::new(Kind::Drum);
-    assert_eq!(r.colour(0, 3), COLOR_TRACK_CURRENT);
-    assert_eq!(r.colour(1, 3), COLOR_TRACK_IDLE);
-    assert_eq!(r.colour(3, 0), COLOR_TRACK_IDLE);
+    assert_eq!(r.colour(0, 3), PAD_SELECTED);
+    assert_eq!(r.colour(1, 3), PAD_PLAIN);
+    assert_eq!(r.colour(3, 0), PAD_PLAIN);
     r.press(3, 0, 100);
-    assert_eq!(r.colour(3, 0), COLOR_TRACK_PLAYING);
+    assert_eq!(r.colour(3, 0), PAD_PLAYED);
     r.press(3, 0, 0);
-    assert_eq!(r.colour(3, 0), COLOR_TRACK_CURRENT);
-    assert_eq!(r.colour(0, 3), COLOR_TRACK_IDLE);
-    assert_eq!(
-        (COLOR_TRACK_IDLE, COLOR_TRACK_CURRENT, COLOR_TRACK_PLAYING),
-        (13, 21, 5)
-    );
+    assert_eq!(r.colour(3, 0), PAD_SELECTED);
+    assert_eq!(r.colour(0, 3), PAD_PLAIN);
+    assert_eq!((PAD_PLAIN, PAD_SELECTED, PAD_PLAYED), (3, 9, 21));
 }
 
 #[test]
@@ -98,7 +95,7 @@ fn a_muted_track_pad_is_red_third_and_the_current_one_red_half() {
     r.mute = 1 << 0 | 1 << 5;
     assert_eq!(r.colour(0, 3), COLOR_MUTED_CURRENT);
     assert_eq!(r.colour(1, 2), COLOR_MUTED);
-    assert_eq!(r.colour(2, 2), COLOR_TRACK_IDLE);
+    assert_eq!(r.colour(2, 2), PAD_PLAIN);
 }
 
 #[test]
@@ -118,19 +115,19 @@ fn the_drum_quadrant_flashes_the_tracks_that_play() {
     r.now = 5000;
     r.played(0, 2, 60, 5000);
     r.played(1, 15, 36, 4900);
-    assert_eq!(r.colour(2, 3), COLOR_TRACK_PLAYING);
-    assert_eq!(r.colour(3, 0), COLOR_TRACK_PLAYING);
-    assert_eq!(r.colour(1, 3), COLOR_TRACK_IDLE);
-    assert_eq!(r.colour(0, 3), COLOR_TRACK_CURRENT);
+    assert_eq!(r.colour(2, 3), PAD_PLAYED);
+    assert_eq!(r.colour(3, 0), PAD_PLAYED);
+    assert_eq!(r.colour(1, 3), PAD_PLAIN);
+    assert_eq!(r.colour(0, 3), PAD_SELECTED);
     r.now = 5000 + HEAD_MS - 1;
-    assert_eq!(r.colour(2, 3), COLOR_TRACK_PLAYING);
-    assert_eq!(r.colour(3, 0), COLOR_TRACK_IDLE, "the older one has faded");
+    assert_eq!(r.colour(2, 3), PAD_PLAYED);
+    assert_eq!(r.colour(3, 0), PAD_PLAIN, "the older one has faded");
     r.now = 5000 + HEAD_MS;
-    assert_eq!(r.colour(2, 3), COLOR_TRACK_IDLE);
+    assert_eq!(r.colour(2, 3), PAD_PLAIN);
     r.played(2, 0, 48, r.now);
-    assert_eq!(r.colour(0, 3), COLOR_TRACK_PLAYING);
+    assert_eq!(r.colour(0, 3), PAD_PLAYED);
     r.now += HEAD_MS;
-    assert_eq!(r.colour(0, 3), COLOR_TRACK_CURRENT);
+    assert_eq!(r.colour(0, 3), PAD_SELECTED);
 }
 
 #[test]

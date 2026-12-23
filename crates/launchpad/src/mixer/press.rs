@@ -57,6 +57,11 @@ impl Mixer {
         self.masks && track < 32 && (self.m.mute >> track) & 1 != 0
     }
 
+    /// The mute mask as last known (0 before the masks).
+    pub fn mute_mask(&self) -> u32 {
+        if self.masks { self.m.mute } else { 0 }
+    }
+
     /// The track's solo as last known.
     pub fn soloed(&self, track: u8) -> bool {
         self.masks && track < 32 && (self.m.solo >> track) & 1 != 0

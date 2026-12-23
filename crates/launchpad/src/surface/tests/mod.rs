@@ -9,6 +9,7 @@ mod masks;
 mod messages;
 mod mixer;
 mod note_mode;
+mod pad_states;
 mod record;
 mod scale_page;
 mod session;
