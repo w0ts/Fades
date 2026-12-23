@@ -9,6 +9,8 @@
   "build": [
     {"copy": "web/", "why": "the user pages, one per tab (the README is for developers); the w0ts header and the tabs go into <!--w0ts:header-->"},
     {"copy": "docs/screenshot.png", "to": "img/", "why": "the About page's screenshot: the app with two tracks loaded"},
+    {"copy": "docs/images/overbridge-deck.png", "to": "img/",
+     "why": "the Overbridge page's deck, drawn by the app from an invented pattern (crates/app/src/app/tests/overbridge_page.rs)"},
     {"copy": "docs/images/s4-screens.webp", "to": "img/",
      "why": "the close-up of the Controllers page; only this one: the others in docs/images show the earlier name or belong to no page"}
   ]
