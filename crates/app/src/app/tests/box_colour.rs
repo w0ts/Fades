@@ -83,3 +83,24 @@ fn a_deck_that_leaves_its_box_takes_its_own_colour_back() {
     h.frame();
     assert_eq!(theme::get(&h.ctx).deck(0), DECKS[0]);
 }
+
+/// The box's state shows whole on its own line under the deck's buttons
+/// (the User, 2026-12-23: it was cut beside them).
+#[test]
+fn the_box_s_state_shows_whole_under_its_buttons() {
+    let mut h = box_deck("Digitone II", "dn2-state-line");
+    let said = "Asking the DN2 for its USB mode...";
+    h.app.dn2.links[0] = crate::dn2::Link::Starting(said.to_owned());
+    let shapes = frame_with(&mut h, Vec::new());
+    let texts = super::cues::texts(&shapes);
+    let at = |t: &str| {
+        texts
+            .iter()
+            .find(|(s, _)| s == t)
+            .unwrap_or_else(|| panic!("{t} is not drawn whole: {texts:?}"))
+            .1
+    };
+    let state = at(said);
+    let sync = at("SYNC");
+    assert!(state.min.y >= sync.max.y, "under the buttons");
+}

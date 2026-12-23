@@ -370,11 +370,10 @@ impl DeckView {
                         // One line: the title alone.
                     } else if self.dn2.look.is_some() {
                         // An Overbridge deck: its buttons beside the cover,
-                        // a line of trouble after them.
-                        ui.horizontal(|ui| {
-                            self.dn2_buttons(ui, sync, out);
-                            line(ui, &artist, 13.5, artist_color, false);
-                        });
+                        // the box's state on the line under them, where a
+                        // track deck has its third line, so it is not cut.
+                        ui.horizontal(|ui| self.dn2_buttons(ui, sync, out));
+                        line(ui, &artist, 12.5, artist_color, false);
                     } else {
                         line(ui, &artist, 13.5, artist_color, false);
                         line(ui, &third, 12.5, third_color, false);
