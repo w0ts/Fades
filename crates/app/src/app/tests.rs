@@ -100,6 +100,7 @@ mod next_cue_warning;
 mod next_wash;
 mod notch_bar;
 mod off_features;
+#[cfg(any(target_os = "macos", windows))]
 mod overbridge_page;
 mod pad_mode;
 mod pad_move;
