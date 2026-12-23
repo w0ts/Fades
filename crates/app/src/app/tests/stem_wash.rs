@@ -11,8 +11,8 @@ use super::cues::frame_with;
 use super::learn_mode::{controls, learning};
 use crate::deck_view::{BigView, DeckSize, StemPlace, WaveAbove};
 
-/// Four decks with stems, the lanes above the decks with their controls
-/// there, learn mode on (it names every control where it is drawn). `name`
+/// Four decks with stems, both rows' lanes above the decks with their
+/// controls there, learn mode on (it names every control where it is drawn). `name`
 /// is the test's own data folder: tests run side by side.
 fn four_decks_with_lanes_above(name: &str) -> Harness {
     let mut h = learning(name, Vec::new());
@@ -29,7 +29,10 @@ fn four_decks_with_lanes_above(name: &str) -> Harness {
         .with_big_view(BigView::StemLanes)
         .with_stem_place(StemPlace::OnBigView)
         .with_position(WaveAbove::Big);
-    h.app.decks[0].set_layout(DeckSize::Full, parts);
+    // Each row keeps its own big view: both rows put theirs above.
+    for lead in [0, 2] {
+        h.app.decks[lead].set_layout(DeckSize::Full, parts);
+    }
     for deck in &mut h.app.decks {
         deck.give_stems();
     }
