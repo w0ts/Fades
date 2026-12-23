@@ -71,3 +71,25 @@ fn f_alone_and_a_dialog_leave_it() {
     h.frame();
     assert!(!h.ctx.text_edit_focused(), "under a question");
 }
+
+/// Esc stops a preview and closes its panel; full screen is left only by
+/// the next Esc (the User, 2026-12-23).
+#[test]
+fn esc_stops_a_preview_and_closes_its_panel_before_leaving_full_screen() {
+    let mut h = themed("esc-preview");
+    h.app.full_screen.on_for_test();
+    h.tracks(&["Heard"]);
+    h.frame();
+    h.app.browser.step_selection(1).expect("a row");
+    let start = h.app.browser.preview_selected().expect("a preview");
+    h.app.handle_browser_actions(vec![start]);
+    h.frame();
+    assert!(h.app.browser.previewing(), "the preview is loaded");
+    press(&mut h, Key::Escape, Modifiers::NONE);
+    assert_eq!(last_went_to(&h.ctx), Some(Layer::Preview));
+    assert!(!h.app.browser.previewing(), "stopped, its panel gone");
+    assert!(h.app.full_screen.is_on(), "still full screen");
+    h.frame();
+    press(&mut h, Key::Escape, Modifiers::NONE);
+    assert_eq!(last_went_to(&h.ctx), Some(Layer::FullScreen));
+}

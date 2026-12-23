@@ -3,7 +3,8 @@
 //! typing, as they always did); learn mode takes it (its own lists, then
 //! its panel, then leaving); then an open menu, list or drop-down closes;
 //! then the topmost popup window or dialog; then the Preferences window;
-//! last, full screen is left.
+//! then a preview that is loaded stops and its panel closes (the User,
+//! 2026-12-23); last, full screen is left.
 //!
 //! A popup's own field (the name a rename asks for) belongs to the popup:
 //! Esc there cancels the popup, as its Cancel button does.
@@ -28,6 +29,8 @@ pub enum Layer {
     Popup,
     /// The Preferences window.
     Window,
+    /// A loaded preview: it stops and its panel closes.
+    Preview,
     /// The app's full screen: left when nothing else takes the Esc.
     FullScreen,
 }
@@ -72,17 +75,17 @@ fn store(ctx: &egui::Context, state: State) {
     ctx.data_mut(|d| d.insert_temp(key, state));
 }
 
-/// Decides where this frame's Esc goes, once per window and frame:
-/// `learning` while learn mode is on, `window` when the caller is a window
-/// Esc closes (Preferences), `full_screen` while the app fills the screen.
+/// Decides where this frame's Esc goes, once per window and frame. `own`
+/// names what the caller has open below its menus and popups: `Learn`
+/// while learn mode is on, `Window` when the caller is a window Esc closes
+/// (Preferences), `Preview` while a preview is loaded, `FullScreen` while
+/// the app fills the screen.
 /// A second call in the same frame (Preferences drawn inside the main
 /// window) only adds the window, when nothing above it took the Esc.
-pub fn begin(
-    ctx: &egui::Context,
-    learning: bool,
-    window: bool,
-    full_screen: bool,
-) -> Option<Layer> {
+pub fn begin(ctx: &egui::Context, own: &[Layer]) -> Option<Layer> {
+    let has = |layer| own.contains(&layer);
+    let (learning, window) = (has(Layer::Learn), has(Layer::Window));
+    let (preview, full_screen) = (has(Layer::Preview), has(Layer::FullScreen));
     let pass = ctx.cumulative_pass_nr();
     let mut state = load(ctx);
     if state.pass == Some(pass) {
@@ -108,6 +111,7 @@ pub fn begin(
         (state.menu || egui::Popup::is_any_open(ctx), Layer::Menu),
         (!popups.is_empty(), Layer::Popup),
         (window, Layer::Window),
+        (preview, Layer::Preview),
         (full_screen, Layer::FullScreen),
     ];
     let open = open.into_iter().filter_map(|(o, layer)| o.then_some(layer));
@@ -210,7 +214,7 @@ pub fn closes_popup(ctx: &egui::Context, id: Id) -> Option<bool> {
 mod tests {
     use super::*;
 
-    use Layer::{Editing, Learn, Menu, Popup, Window};
+    use Layer::{Editing, FullScreen, Learn, Menu, Popup, Preview, Window};
 
     #[test]
     fn nothing_open_nothing_closes() {
@@ -219,7 +223,7 @@ mod tests {
 
     #[test]
     fn each_layer_alone_takes_the_esc() {
-        for layer in [Editing, Learn, Menu, Popup, Window] {
+        for layer in [Editing, Learn, Menu, Popup, Window, Preview, FullScreen] {
             assert_eq!(target([layer]), Some(layer));
         }
     }
@@ -269,12 +273,12 @@ mod tests {
         let ctx = egui::Context::default();
         let (a, b) = (Id::unique("a"), Id::unique("b"));
         frame(&ctx, false, |ctx| {
-            assert_eq!(begin(ctx, false, false, false), None);
+            assert_eq!(begin(ctx, &[]), None);
             popup_shown(ctx, a);
             popup_shown(ctx, b);
         });
         frame(&ctx, true, |ctx| {
-            assert_eq!(begin(ctx, false, false, false), Some(Layer::Popup));
+            assert_eq!(begin(ctx, &[]), Some(Layer::Popup));
             assert_eq!(closes_popup(ctx, b), Some(true), "the last drawn");
             assert_eq!(closes_popup(ctx, a), Some(false));
         });
@@ -284,21 +288,17 @@ mod tests {
     fn a_window_drawn_inside_takes_an_esc_nothing_else_took() {
         let ctx = egui::Context::default();
         frame(&ctx, true, |ctx| {
-            assert_eq!(begin(ctx, false, false, false), None, "the main window");
-            assert_eq!(begin(ctx, false, true, false), Some(Layer::Window));
+            assert_eq!(begin(ctx, &[]), None, "the main window");
+            assert_eq!(begin(ctx, &[Window]), Some(Layer::Window));
         });
         frame(&ctx, false, |ctx| popup_shown(ctx, Id::unique("a")));
         frame(&ctx, true, |ctx| {
-            assert_eq!(begin(ctx, false, false, false), Some(Layer::Popup));
-            assert_eq!(
-                begin(ctx, false, true, false),
-                Some(Layer::Popup),
-                "one layer"
-            );
+            assert_eq!(begin(ctx, &[]), Some(Layer::Popup));
+            assert_eq!(begin(ctx, &[Window]), Some(Layer::Popup), "one layer");
         });
         frame(&ctx, true, |ctx| {
-            assert_eq!(begin(ctx, true, false, false), Some(Layer::Learn));
-            assert_eq!(begin(ctx, false, true, false), Some(Layer::Learn));
+            assert_eq!(begin(ctx, &[Learn]), Some(Layer::Learn));
+            assert_eq!(begin(ctx, &[Window]), Some(Layer::Learn));
         });
     }
 
@@ -306,13 +306,13 @@ mod tests {
     fn full_screen_is_left_last_when_nothing_else_takes_the_esc() {
         let ctx = egui::Context::default();
         frame(&ctx, true, |ctx| {
-            assert_eq!(begin(ctx, false, false, true), Some(Layer::FullScreen));
+            assert_eq!(begin(ctx, &[FullScreen]), Some(Layer::FullScreen));
             assert_eq!(went_to(ctx), Some(Layer::FullScreen));
         });
         frame(&ctx, true, |ctx| {
-            begin(ctx, false, false, true);
+            begin(ctx, &[FullScreen]);
             assert_eq!(
-                begin(ctx, false, true, false),
+                begin(ctx, &[Window]),
                 Some(Layer::Window),
                 "Preferences close first"
             );
@@ -320,10 +320,10 @@ mod tests {
         });
         frame(&ctx, false, |ctx| popup_shown(ctx, Id::unique("a")));
         frame(&ctx, true, |ctx| {
-            assert_eq!(begin(ctx, false, false, true), Some(Layer::Popup));
+            assert_eq!(begin(ctx, &[FullScreen]), Some(Layer::Popup));
         });
         frame(&ctx, false, |ctx| {
-            assert_eq!(begin(ctx, false, false, true), None, "no Esc, nothing");
+            assert_eq!(begin(ctx, &[FullScreen]), None, "no Esc, nothing");
         });
     }
 
@@ -340,7 +340,7 @@ mod tests {
     fn typing(ctx: &egui::Context, escape: bool, popup: Option<Id>) -> Option<Layer> {
         let mut target = None;
         frame(ctx, escape, |ctx| {
-            target = begin(ctx, false, false, false);
+            target = begin(ctx, &[]);
             let mut text = String::from("name");
             let field = |ui: &mut egui::Ui| {
                 ui.add(egui::TextEdit::singleline(&mut text).id(Id::unique("field")))
@@ -373,7 +373,7 @@ mod tests {
         typing(&ctx, false, Some(popup));
         let mut closes = None;
         frame(&ctx, true, |ctx| {
-            assert_eq!(begin(ctx, false, false, false), Some(Layer::Popup));
+            assert_eq!(begin(ctx, &[]), Some(Layer::Popup));
             closes = closes_popup(ctx, popup);
         });
         assert_eq!(closes, Some(true));

@@ -396,7 +396,7 @@ impl Prefs {
         let id = viewport();
         ctx.show_viewport_immediate(id, builder, |root, _| {
             // Esc closes the window when nothing in it takes the Esc first.
-            let escaped = crate::escape::begin(root.ctx(), false, true, false)
+            let escaped = crate::escape::begin(root.ctx(), &[crate::escape::Layer::Window])
                 == Some(crate::escape::Layer::Window);
             egui::CentralPanel::default().show(root, |ui| {
                 changes = self.contents(ui, ctx, settings, audio, controls, kits);

@@ -1186,7 +1186,21 @@ impl App {
         learn_mode::begin_frame(&ctx, learning);
         self.find_key(&ctx, learning);
         // Where this frame's Esc goes: one layer, the topmost (`escape`).
-        escape::begin(&ctx, learning, false, self.full_screen.is_on());
+        let own = [
+            (learning, escape::Layer::Learn),
+            (self.browser.previewing(), escape::Layer::Preview),
+            (self.full_screen.is_on(), escape::Layer::FullScreen),
+        ];
+        let own: Vec<escape::Layer> = own
+            .into_iter()
+            .filter_map(|(o, l)| o.then_some(l))
+            .collect();
+        let esc = escape::begin(&ctx, &own);
+        // Esc stops a preview and closes its panel.
+        if esc == Some(escape::Layer::Preview) {
+            let stop = self.browser.unload_preview();
+            self.handle_browser_actions(vec![stop]);
+        }
         if let Some(snapshot) = &mut self.snapshot {
             snapshot.tick(&ctx);
         }

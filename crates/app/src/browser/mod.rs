@@ -1765,6 +1765,11 @@ impl Browser {
         self.preview(id, Some(0.0))
     }
 
+    /// A preview is loaded: its panel shows.
+    pub fn previewing(&self) -> bool {
+        self.preview.track().is_some()
+    }
+
     pub fn unload_preview(&mut self) -> BrowserAction {
         BrowserAction::Preview(self.preview.unload())
     }
