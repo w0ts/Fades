@@ -492,16 +492,22 @@ impl DeckView {
         });
         if ready {
             if let Some((shown, response)) = &mouse {
-                // The same marks as over the one waveform, across the lanes.
-                let starts = self.section_starts();
-                let sides = crate::waveform::sections::Sides::alone(*shown);
-                let menu = self.big_marks(ui, (*shown, window), (state, &starts), sides, out);
-                if let Some(id) = menu {
-                    self.open_cue_menu(ui.ctx(), id);
+                // A box's lanes carry no cues, grid or sections and do not
+                // scrub, as its one waveform (the User, 2026-12-23).
+                if !self.plays_a_box() {
+                    // The same marks as over the one waveform, across the
+                    // lanes.
+                    let starts = self.section_starts();
+                    let sides = crate::waveform::sections::Sides::alone(*shown);
+                    let menu = self.big_marks(ui, (*shown, window), (state, &starts), sides, out);
+                    if let Some(id) = menu {
+                        self.open_cue_menu(ui.ctx(), id);
+                    }
+                    // A drag scrubs; a click does nothing here.
+                    self.drag_track(response, *shown, window, state, out);
                 }
-                // A drag scrubs; a click does nothing here; a right-click
-                // opens the big view's layout panel, as around the lanes.
-                self.drag_track(response, *shown, window, state, out);
+                // A right-click opens the big view's layout panel, as
+                // around the lanes.
                 self.layout_popup(response, super::Area::BigView);
                 self.wheel_zoom(ui, (*shown, window), kind);
             }
@@ -745,7 +751,11 @@ impl DeckView {
         // The Stems look: each lane in its group's colour.
         let style = waveform::WaveStyle::get(ctx);
         if self.plays_a_box() && !controls.mute && style.mode != waveform::WaveMode::Stems {
-            return style;
+            // Greyer as the group's volume goes down, as a track's lane.
+            let colors = style
+                .colors
+                .map(|c| lane_shade(c, muted, false, controls.volume));
+            return waveform::WaveStyle { colors, ..style };
         }
         let shade = lane_shade(colour, muted, controls.mute, controls.volume);
         waveform::WaveStyle {
