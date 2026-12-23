@@ -645,7 +645,14 @@ impl DeckView {
                 if right - left >= 1.0 {
                     let part = egui::Rect::from_x_y_ranges(left..=right, tall.y_range());
                     let clipped = painter.with_clip_rect(part.intersect(rect));
-                    waveform::paint(&clipped, part, peaks, seconds, seconds.0, &style);
+                    self.paint_lane(
+                        ui,
+                        (&clipped, part),
+                        peaks,
+                        (seconds, seconds.0),
+                        (stem, 0),
+                        &style,
+                    );
                 }
             }
             self.loop_marks(ui, &painter, rect, x);
@@ -664,7 +671,14 @@ impl DeckView {
                 let part = egui::Rect::from_x_y_ranges(x0..=x1, tall.y_range());
                 let at = |x| waveform::time_at(rect, window, egui::pos2(x, rect.top()));
                 let seconds = (at(x0), at(x1));
-                waveform::paint(&painter, part, peaks, seconds, position_s, &style);
+                self.paint_lane(
+                    ui,
+                    (&painter, part),
+                    peaks,
+                    (seconds, position_s),
+                    (stem, 1),
+                    &style,
+                );
             }
         }
         // The loop, the grid, the cues and the sections go over the lanes
@@ -681,9 +695,36 @@ impl DeckView {
     /// A lane's waveform: in the stem's colour at full volume, turning to
     /// grey (`muted`) as the volume goes down, grey at zero and when muted,
     /// so a silent stem's shape stays readable.
+    /// One part of a lane (`part`, the seconds `window`, the playhead at
+    /// `position_s`) in `style`: the spectrum's look as a density picture,
+    /// as the one waveform draws it (a box's recording has no spectrogram:
+    /// those looks draw it too), any other look column by column. `slot`
+    /// tells the lane's parts apart (its picture kept between frames).
+    fn paint_lane(
+        &self,
+        ui: &Ui,
+        (painter, part): (&egui::Painter, egui::Rect),
+        peaks: &waveform::Peaks,
+        (window, position_s): ((f64, f64), f64),
+        (stem, slot): (usize, usize),
+        style: &waveform::WaveStyle,
+    ) {
+        if style.mode.without_spectrogram() != waveform::WaveMode::Spectrum {
+            waveform::paint(painter, part, peaks, window, position_s, style);
+            return;
+        }
+        let id = egui::Id::unique("lane picture").with((self.index, stem, slot));
+        let mut kept = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id));
+        let image = waveform::density_image(ui, part, peaks, window, style);
+        let texture = super::waveforms::upload(ui, &mut kept, "lane", image);
+        waveform::paint_texture(painter, part, &texture);
+        waveform::dim_played(painter, part, window, position_s);
+        ui.ctx().data_mut(|d| d.insert_temp(id, texture));
+    }
+
     /// An Overbridge deck's lanes draw in the deck's waveform look (the
-    /// User, 2026-12-23), a muted one in grey; a track's in its stem's
-    /// colour.
+    /// User, 2026-12-23), in their group's colour for the Stems look, a
+    /// muted one in grey; a track's in its stem's colour.
     fn lane_style(
         &self,
         ctx: &egui::Context,
@@ -692,8 +733,10 @@ impl DeckView {
         muted: Color32,
     ) -> waveform::WaveStyle {
         let controls = self.stem_controls[stem];
-        if self.plays_a_box() && !controls.mute {
-            return waveform::WaveStyle::get(ctx);
+        // The Stems look: each lane in its group's colour.
+        let style = waveform::WaveStyle::get(ctx);
+        if self.plays_a_box() && !controls.mute && style.mode != waveform::WaveMode::Stems {
+            return style;
         }
         let shade = lane_shade(colour, muted, controls.mute, controls.volume);
         waveform::WaveStyle {

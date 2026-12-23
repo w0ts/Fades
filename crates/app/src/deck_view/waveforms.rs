@@ -18,7 +18,7 @@ pub(super) struct OverviewKey {
     colors: [egui::Color32; 3],
 }
 
-fn upload(
+pub(super) fn upload(
     ui: &Ui,
     slot: &mut Option<egui::TextureHandle>,
     name: &str,
