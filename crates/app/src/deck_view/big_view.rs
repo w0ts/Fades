@@ -161,26 +161,49 @@ pub fn split_all<const N: usize>(
     )
 }
 
-/// The decks' parts with one big view for all of them: deck `from`'s look
-/// (or hidden), position and stems' controls' place on every deck. The
-/// sizes are not touched: a deck without a big view to place keeps the
-/// position for when it grows back. Settings saved with
-/// a big view per deck read so too, from deck A.
-pub fn one_big_view<const N: usize>(parts: [DeckParts; N], from: usize) -> [DeckParts; N] {
-    let from = parts[from];
-    parts.map(|p| DeckParts {
-        big_view: from.big_view,
-        paired_lanes: from.paired_lanes,
-        stem_controls: from.stem_controls,
-        position: from.position,
-        above_size: from.above_size,
-        ..p
-    })
+/// The row's layout `row` on a deck of the row whose own parts are `own`,
+/// where the lanes switch is the deck's own (a row with an Overbridge deck
+/// in it, the User, 2026-12-23): the waveform or the stem lanes stay the
+/// deck's while both show a big view; hiding it and every other part come
+/// from the row.
+pub fn with_own_lanes(row: DeckParts, own: DeckParts) -> DeckParts {
+    let shown = |v| matches!(v, BigView::Waveform | BigView::StemLanes);
+    if shown(row.big_view) && shown(own.big_view) {
+        DeckParts {
+            big_view: own.big_view,
+            ..row
+        }
+    } else {
+        row
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lanes_switch_stays_the_deck_s_own_while_both_show_a_big_view() {
+        use BigView::{Off, StemLanes, Waveform};
+        let at = |v| DeckParts::default().with_big_view(v);
+        let row = at(Waveform).with_position(WaveAbove::Small);
+        let kept = with_own_lanes(row, at(StemLanes));
+        assert_eq!(
+            kept,
+            row.with_big_view(StemLanes),
+            "its lanes, the row's rest"
+        );
+        assert_eq!(
+            with_own_lanes(at(Off), at(StemLanes)),
+            at(Off),
+            "hidden with the row"
+        );
+        assert_eq!(
+            with_own_lanes(row, at(Off)),
+            row,
+            "shown again with the row's"
+        );
+    }
 
     #[test]
     fn the_lanes_need_stems_and_show_the_waveform_without() {
@@ -198,26 +221,6 @@ mod tests {
             assert_eq!(view.unhidden(true), view);
             assert_eq!(view.unhidden(false), view);
         }
-    }
-
-    fn layouts(views: [BigView; 4]) -> [DeckParts; 4] {
-        views.map(|v| DeckParts::default().with_big_view(v))
-    }
-
-    fn views(parts: [DeckParts; 4]) -> [BigView; 4] {
-        parts.map(|p| p.big_view)
-    }
-
-    #[test]
-    fn the_four_decks_share_one_big_view() {
-        use BigView::{Off, StemLanes, Waveform};
-        // Deck C hides it and puts it above: all four.
-        let mut parts = layouts([StemLanes, StemLanes, Off, Waveform]);
-        parts[2] = parts[2].with_position(WaveAbove::Small);
-        let shared = one_big_view(parts, 2);
-        assert_eq!(views(shared), [Off; 4]);
-        assert!(shared.iter().all(|p| p.position == WaveAbove::Small));
-        assert!(shared.iter().all(|p| p.above_size == WaveAbove::Small));
     }
 
     #[test]
@@ -289,23 +292,6 @@ mod tests {
         assert_eq!(StemPlace::of_position(WaveAbove::Off), StemPlace::OnBigView);
         assert_eq!(StemPlace::of_position(WaveAbove::Small), StemPlace::InDeck);
         assert_eq!(StemPlace::of_position(WaveAbove::Big), StemPlace::InDeck);
-    }
-
-    #[test]
-    fn the_stem_controls_place_is_shared_too() {
-        let mut decks = layouts([BigView::StemLanes; 4]);
-        decks[2] = decks[2].with_stem_place(StemPlace::InDeck);
-        let parts = one_big_view(decks, 2);
-        assert!(
-            parts
-                .iter()
-                .all(|p| p.stem_controls == Some(StemPlace::InDeck))
-        );
-        let parts = one_big_view(decks, 0);
-        assert!(
-            parts.iter().all(|p| p.stem_controls.is_none()),
-            "A's: none set"
-        );
     }
 
     #[test]

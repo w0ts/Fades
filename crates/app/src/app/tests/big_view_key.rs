@@ -65,7 +65,9 @@ fn m_takes_the_big_view_in_and_out_of_the_deck_and_keeps_the_sizes() {
 fn m_remembers_the_strip_it_takes_the_big_view_out_to() {
     for out in [WaveAbove::Small, WaveAbove::Big] {
         let mut h = with_sizes("big-view-key-out", [DeckSize::Full; fades_engine::DECKS]);
+        // Each row keeps its own: the two rows picked.
         pick_position(&mut h, 0, out);
+        pick_position(&mut h, 2, out);
         assert_eq!(positions(&h), [out; 4]);
         h.press(Action::BigViewPosition);
         assert_eq!(positions(&h), [WaveAbove::Off; 4], "{out:?}: in the deck");
@@ -96,7 +98,17 @@ fn m_from_hidden_shows_the_big_view_out_in_the_strip_last_picked() {
     h.app.settings.deck_parts = hidden;
     h.app.restore_deck_layouts();
     h.press(Action::BigViewPosition);
-    assert_eq!(positions(&h), [WaveAbove::Small; 4], "hidden: out, small");
+    // Each row out in its own strip last picked: C/D's small, A/B's big.
+    assert_eq!(
+        positions(&h),
+        [
+            WaveAbove::Big,
+            WaveAbove::Big,
+            WaveAbove::Small,
+            WaveAbove::Small
+        ],
+        "hidden: out"
+    );
     assert!(
         h.app
             .decks
@@ -181,7 +193,11 @@ fn a_position_never_changes_a_size() {
     );
     for wave in [WaveAbove::Big, WaveAbove::Small, WaveAbove::Off] {
         pick_position(&mut h, 0, wave);
-        assert_eq!(positions(&h), [wave; 4], "{wave:?}: the decks' position");
+        assert_eq!(
+            positions(&h)[..2],
+            [wave; 2],
+            "{wave:?}: the row's position"
+        );
         assert_eq!(
             h.app.settings.deck_sizes,
             [

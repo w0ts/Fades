@@ -7,7 +7,7 @@ use fades_engine::{
 
 use crate::audio_watch::{Done, Origin, Started};
 use crate::deck_view::{
-    DeckView, ZoomKind, big_view_deck, by_row, one_big_view, row_lead, split_all,
+    DeckView, ZoomKind, big_view_deck, by_row, row_lead, split_all, with_own_lanes,
 };
 #[cfg(target_os = "macos")]
 use crate::menu;
@@ -47,30 +47,42 @@ impl App {
         s.strip_zoom_s = crate::deck_view::zoom_step(s.strip_zoom_s, factor);
     }
 
-    /// The Big View position action: the shared big view in the deck or
+    /// The Big View position action: each row's big view in the deck or
     /// above the decks (in the strip last picked), as a click on the deck
-    /// whose big view the decks share, carried to the four decks at once.
-    /// The sizes stay.
+    /// of the row whose big view the row shows. The sizes stay.
     pub(crate) fn toggle_big_view_position(&mut self) {
-        let sizes = self.decks.each_ref().map(DeckView::size);
-        self.decks[big_view_deck(&sizes)].toggle_big_view_position();
+        for deck in self.row_big_view_decks() {
+            self.decks[deck].toggle_big_view_position();
+        }
         self.share_deck_layout();
     }
 
-    /// The stem lanes action: a click on "Stem lanes when available" on the
-    /// deck whose big view the decks share, carried to the four decks.
+    /// The stem lanes action: a click on "Stem lanes when available" on
+    /// each row's deck that shows the row's big view.
     pub(crate) fn toggle_stem_lanes(&mut self) {
-        let sizes = self.decks.each_ref().map(DeckView::size);
-        self.decks[big_view_deck(&sizes)].toggle_stem_lanes();
+        for deck in self.row_big_view_decks() {
+            self.decks[deck].toggle_stem_lanes();
+        }
         self.share_deck_layout();
     }
 
-    /// The interleave action: a click on its entry on the deck whose big
-    /// view the decks share, carried to the four decks.
+    /// The interleave action: a click on its entry on each row's deck that
+    /// shows the row's big view.
     pub(crate) fn toggle_interleaved(&mut self) {
-        let sizes = self.decks.each_ref().map(DeckView::size);
-        self.decks[big_view_deck(&sizes)].toggle_interleaved();
+        for deck in self.row_big_view_decks() {
+            self.decks[deck].toggle_interleaved();
+        }
         self.share_deck_layout();
+    }
+
+    /// For each row of decks (A/B, C/D), the deck whose big view the row
+    /// shows: the first of the two that has one.
+    fn row_big_view_decks(&self) -> Vec<usize> {
+        let sizes = self.decks.each_ref().map(DeckView::size);
+        (0..DECKS)
+            .step_by(2)
+            .map(|lead| lead + big_view_deck(&sizes[lead..lead + 2]))
+            .collect()
     }
 
     /// Cmd+F (Ctrl+F off macOS): the library's search box takes the
@@ -856,25 +868,36 @@ impl App {
     /// Every deck takes the size and parts the settings keep for its row
     /// (its row's first deck's, for settings saved with one per deck).
     pub(crate) fn restore_deck_layouts(&mut self) {
+        // A deck's own lanes switch is kept in a row with an Overbridge
+        // deck (one that comes back later takes its own then: `live`).
+        let own = self.settings.deck_parts;
+        let parts = by_row(own);
+        let boxed = |d: usize| self.decks[d].plays_a_box();
         let rows = (
             by_row(self.settings.deck_sizes),
-            by_row(self.settings.deck_parts),
+            std::array::from_fn(|d| {
+                let lead = row_lead(d);
+                if boxed(lead) || boxed(lead + 1) {
+                    with_own_lanes(parts[d], own[d])
+                } else {
+                    parts[d]
+                }
+            }),
         );
         // The sizes alone and the position in the parts (settings saved
-        // with it in the sizes read the picture they showed), then one big
-        // view for the four decks (deck A's, for settings saved with one
-        // per deck).
-        let (sizes, parts) = split_all(rows);
-        (self.settings.deck_sizes, self.settings.deck_parts) = (sizes, one_big_view(parts, 0));
+        // with it in the sizes read the picture they showed). Each row
+        // keeps its own big view (the User, 2026-12-23): settings saved
+        // with one for the four decks read as the same for both rows.
+        (self.settings.deck_sizes, self.settings.deck_parts) = split_all(rows);
         for (d, deck) in self.decks.iter_mut().enumerate() {
             deck.set_layout(self.settings.deck_sizes[d], self.settings.deck_parts[d]);
         }
     }
 
-    /// The two decks of a row share one layout, and the four decks one big
-    /// view: a deck whose size or parts changed (a click on it) sets them
-    /// for its row, and its big view (look and position) for every deck,
-    /// in the settings and on the decks. A size changes no position.
+    /// The two decks of a row share one layout, big view included (each
+    /// row its own, the User, 2026-12-23): a deck whose size or parts
+    /// changed (a click on it) sets them for its row, in the settings and
+    /// on the decks. A size changes no position.
     pub(crate) fn share_deck_layout(&mut self) {
         let stored = (self.settings.deck_sizes, self.settings.deck_parts);
         let layouts: [_; DECKS] =
@@ -889,11 +912,17 @@ impl App {
             }
             rows_done.push(lead);
             let layout = layouts[d];
+            // A row with an Overbridge deck: each deck keeps its own lanes
+            // switch (the User, 2026-12-23).
+            let own_lanes = self.decks[lead].plays_a_box() || self.decks[lead + 1].plays_a_box();
             for deck in [lead, lead + 1] {
                 self.settings.deck_sizes[deck] = layout.0;
-                self.settings.deck_parts[deck] = layout.1;
+                self.settings.deck_parts[deck] = if own_lanes && deck != d {
+                    with_own_lanes(layout.1, layouts[deck].1)
+                } else {
+                    layout.1
+                };
             }
-            self.settings.deck_parts = one_big_view(self.settings.deck_parts, d);
         }
         if rows_done.is_empty() {
             return;

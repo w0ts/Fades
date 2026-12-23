@@ -1167,9 +1167,10 @@ impl App {
         })
     }
 
-    /// As soon as one deck on display shows its big view in a strip, every
-    /// deck on display does, all as tall as the tallest
-    /// (`deck_view::strip::shared`). Only how the decks show: their stored
+    /// As soon as one deck of a row (A/B, C/D) on display shows its big
+    /// view in a strip, the row's other deck on display does too, as tall
+    /// (`deck_view::strip::shared`); each row on its own, as each keeps
+    /// its own big view. Only how the decks show: their stored
     /// sizes stay.
     pub(crate) fn share_strips(&mut self) {
         let live: Vec<bool> = self.decks.iter().map(|d| d.live).collect();
@@ -1184,9 +1185,12 @@ impl App {
         let asked: Vec<_> = (0..self.decks.len())
             .map(|d| shown.contains(&d).then(|| self.decks[d].strip_asked()))
             .collect();
-        let given = crate::deck_view::strip::shared(&asked);
-        for (deck, wave) in self.decks.iter_mut().zip(given) {
-            deck.give_strip(wave);
+        for lead in (0..asked.len()).step_by(2) {
+            let row = lead..(lead + 2).min(asked.len());
+            let given = crate::deck_view::strip::shared(&asked[row.clone()]);
+            for (deck, wave) in self.decks[row].iter_mut().zip(given) {
+                deck.give_strip(wave);
+            }
         }
     }
 

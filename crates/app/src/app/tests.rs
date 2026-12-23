@@ -1911,8 +1911,9 @@ fn deck_parts_shown_or_hidden_reach_the_settings_and_come_back() {
     );
     assert_eq!(h.app.decks[1].parts(), parts);
     assert_eq!(
-        h.app.settings.deck_parts[2], parts,
-        "one big view for the four decks"
+        h.app.settings.deck_parts[2].big_view,
+        BigView::StemLanes,
+        "row C/D keeps its own big view"
     );
     assert!(
         h.app.decks[0].min_height() < full,
@@ -1924,12 +1925,13 @@ fn deck_parts_shown_or_hidden_reach_the_settings_and_come_back() {
     h.frame();
     assert_eq!(h.app.decks[2].size(), DeckSize::Essential);
     assert_eq!(h.app.decks[0].size(), DeckSize::Full);
-    // The big view's look and position from D reach all four.
+    // The big view's look and position from D reach C, not A or B.
     let shown = parts.with_big_view(BigView::Waveform);
     let above = shown.with_position(crate::deck_view::WaveAbove::Big);
     h.app.decks[3].set_layout(DeckSize::Full, above);
     h.frame();
-    for (d, deck) in h.app.decks.iter().enumerate() {
+    assert_eq!(h.app.decks[0].parts(), parts, "A keeps its own");
+    for (d, deck) in h.app.decks.iter().enumerate().skip(2) {
         assert_eq!(
             (deck.size(), deck.parts()),
             (DeckSize::Full, above),
@@ -1964,7 +1966,7 @@ fn deck_parts_shown_or_hidden_reach_the_settings_and_come_back() {
 #[test]
 fn deck_layouts_saved_one_per_deck_read_as_their_row_s_first_deck() {
     use crate::deck_view::{BigView, DeckSize};
-    use BigView::Waveform;
+    use BigView::{Off, Waveform};
     use DeckSize::{Advanced, Essential};
     let mut h = Harness::new("deck-rows-old");
     let text = r#"{
@@ -1990,16 +1992,18 @@ fn deck_layouts_saved_one_per_deck_read_as_their_row_s_first_deck() {
     assert_eq!(sizes, [Advanced, Advanced, Essential, Essential]);
     let views: Vec<BigView> = h.app.decks.iter().map(|d| d.parts().big_view).collect();
     assert_eq!(
-        views, [Waveform; 4],
-        "the old switches map, deck A's for the four"
+        views,
+        [Waveform, Waveform, Off, Off],
+        "the old switches map, each row's first deck's for its row"
     );
-    assert!(
-        h.app
-            .settings
-            .deck_parts
-            .iter()
-            .all(|p| p.big_view == Waveform)
-    );
+    let saved: Vec<BigView> = h
+        .app
+        .settings
+        .deck_parts
+        .iter()
+        .map(|p| p.big_view)
+        .collect();
+    assert_eq!(saved, views);
     assert_eq!(h.app.settings.deck_sizes, sizes[..]);
 }
 
@@ -2094,11 +2098,12 @@ fn the_deck_menu_changes_the_shared_layout_settings() {
 }
 
 #[test]
-fn the_four_decks_share_one_big_view_and_the_overviews_their_mode() {
+fn each_row_keeps_its_own_big_view_and_the_overviews_share_their_mode() {
     use crate::deck_view::{BigView, DeckEvent, DeckParts, DeckSize, LayoutEdit, WaveAbove};
     use crate::waveform::{WaveMode, WaveStyle};
-    let mut h = Harness::new("one-big-view");
+    let mut h = Harness::new("row-big-view");
     h.frame();
+    let before = h.app.decks[0].parts();
     h.app.decks[2].set_layout(
         DeckSize::Full,
         DeckParts::default()
@@ -2106,19 +2111,18 @@ fn the_four_decks_share_one_big_view_and_the_overviews_their_mode() {
             .with_position(WaveAbove::Small),
     );
     h.frame();
-    for (d, deck) in h.app.decks.iter().enumerate() {
+    for d in [2, 3] {
+        let deck = &h.app.decks[d];
         assert_eq!(deck.size(), DeckSize::Full, "deck {d}");
         assert_eq!(deck.parts().position, WaveAbove::Small, "deck {d}");
         assert_eq!(deck.parts().big_view, BigView::Off, "deck {d}");
     }
-    assert!(
-        h.app
-            .settings
-            .deck_parts
-            .iter()
-            .all(|p| p.big_view == BigView::Off),
-        "kept for all"
-    );
+    for d in [0, 1] {
+        assert_eq!(h.app.decks[d].parts(), before, "row A/B keeps its own");
+    }
+    let kept = h.app.settings.deck_parts.map(|p| p.big_view);
+    assert_eq!(kept[2..], [BigView::Off; 2], "kept for row C/D");
+    assert_eq!(kept[..2], [before.big_view; 2], "and row A/B's for A/B");
     let edit = LayoutEdit::OverviewMode(WaveMode::FullSpectrogram);
     h.app.handle_deck_events(vec![DeckEvent::Layout(edit)]);
     h.frame();

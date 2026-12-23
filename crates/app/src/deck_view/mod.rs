@@ -58,7 +58,9 @@ mod tempo_smooth;
 mod wave_scale;
 mod waveforms;
 
-pub use big_view::{BigView, StemPlace, big_view_deck, one_big_view, position_toggled, split_all};
+pub use big_view::{
+    BigView, StemPlace, big_view_deck, position_toggled, split_all, with_own_lanes,
+};
 pub use pad_panel::{PadLabel, PadModeView};
 use parts::Area;
 pub use parts::{DeckParts, LayoutEdit, by_row, row_lead};

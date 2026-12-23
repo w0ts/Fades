@@ -492,21 +492,18 @@ fn four_strips_above_keep_their_room_and_letters_with_one_track_loaded() {
 }
 
 #[test]
-fn every_deck_gets_a_strip_when_one_row_puts_the_big_view_above() {
-    let mut h = themed("layout-strips-for-all");
+fn only_the_row_that_puts_its_big_view_above_gets_strips() {
+    let mut h = themed("layout-strips-per-row");
     h.app.settings.deck_count = 4;
     set_row(&mut h, 1, DeckSize::Full, Some(PanelTab::Cue));
     h.frame();
+    let kept = h.app.decks[2].parts().position;
     set_row_at(&mut h, 0, WaveAbove::Big);
     h.frame();
     h.frame();
     let texts = frame_with_texts(&mut h);
-    check_rows(&h, "C and D given strips");
-    assert!(
-        h.app.decks.iter().all(|d| d.track_id().is_none()),
-        "nothing loaded"
-    );
-    let strips: Vec<eframe::egui::Rect> = (0..4)
+    check_rows(&h, "A and B given strips");
+    let strips: Vec<eframe::egui::Rect> = (0..2)
         .map(|d| {
             h.app.decks[d]
                 .strip_rect()
@@ -518,7 +515,7 @@ fn every_deck_gets_a_strip_when_one_row_puts_the_big_view_above() {
             (strip.height() - strips[0].height()).abs() < NEAR,
             "deck {d}: as tall as A's strip"
         );
-        let letter = ["A", "B", "C", "D"][d];
+        let letter = ["A", "B"][d];
         assert!(
             texts.iter().any(|(text, r)| text == letter
                 && strip.contains(r.center())
@@ -527,30 +524,13 @@ fn every_deck_gets_a_strip_when_one_row_puts_the_big_view_above() {
             "deck {d}: its letter just left of the playhead"
         );
     }
-    // A and B's strips under the top row, then C and D's above the bottom
-    // one: all four meet between the rows.
-    let rows: Vec<_> = h
-        .app
-        .drawn_rows
-        .iter()
-        .map(|r| r.mixer.expect("mixer").card)
-        .collect();
-    // Strips and rows share their 1 px edges.
-    let edge = crate::theme::BORDER + NEAR;
-    assert!(
-        strips.iter().all(|s| s.top() >= rows[0].bottom() - edge)
-            && strips.iter().all(|s| s.bottom() <= rows[1].top() + edge),
-        "the strips between the rows: {strips:?}, rows {rows:?}"
-    );
-    assert!(strips[0].top() < strips[1].top() && strips[1].top() < strips[2].top());
-    assert!(strips[2].top() < strips[3].top());
-    // The four decks share one big view: C and D take the position, their
-    // panel kept.
+    assert!(strips[0].top() < strips[1].top());
+    // Each row keeps its own big view (the User, 2026-12-23): C and D
+    // keep theirs, with no strip.
     for d in [2, 3] {
         let deck = &h.app.decks[d];
-        assert_eq!(deck.wave_drawn, None, "deck {d}: no big waveform inside");
-        assert_eq!(deck.size(), DeckSize::Advanced, "deck {d}: its size kept");
-        assert_eq!(deck.parts().position, WaveAbove::Big, "deck {d}");
+        assert_eq!(deck.strip_rect(), None, "deck {d}: no strip");
+        assert_eq!(deck.parts().position, kept, "deck {d}: its own position");
         assert_eq!(h.app.settings.deck_sizes[d], DeckSize::Advanced);
     }
 }
@@ -686,7 +666,7 @@ fn live_c_and_d_join_the_first_row_and_their_row_goes() {
 }
 
 #[test]
-fn the_stem_controls_go_where_picked_for_the_four_decks_and_come_back() {
+fn the_stem_controls_go_where_picked_for_the_row_and_come_back() {
     use crate::deck_view::{BigView, StemPlace};
     let mut h = themed("layout-stem-place");
     let ids = h.tracks(&["a", "b"]);
@@ -706,16 +686,14 @@ fn the_stem_controls_go_where_picked_for_the_four_decks_and_come_back() {
         h.app.decks[0].shape().stem_column(),
         "no place picked: as before"
     );
-    // "In deck": a row under the lanes, on the four decks.
+    // "In deck": a row under the lanes, on the row's two decks.
     let in_deck = h.app.decks[0].parts().with_stem_place(StemPlace::InDeck);
     h.app.decks[0].set_parts(in_deck);
     h.frame();
     h.frame();
     check_rows(&h, "controls in the deck");
     assert!(
-        h.app
-            .settings
-            .deck_parts
+        h.app.settings.deck_parts[..2]
             .iter()
             .all(|p| p.stem_controls == Some(StemPlace::InDeck))
     );
@@ -747,7 +725,7 @@ fn the_stem_controls_go_where_picked_for_the_four_decks_and_come_back() {
     h.app.settings = saved;
     h.app.decks = std::array::from_fn(crate::deck_view::DeckView::new);
     h.app.restore_deck_layouts();
-    for deck in &h.app.decks {
+    for deck in &h.app.decks[..2] {
         assert_eq!(deck.parts().stem_controls, Some(StemPlace::OnBigView));
         assert_eq!(deck.size(), DeckSize::Full);
         assert_eq!(deck.parts().position, WaveAbove::Big);

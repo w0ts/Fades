@@ -625,7 +625,7 @@ impl DeckView {
         );
         let peaks = self.shown_stem_peaks().map(|p| &p[stem]);
         if let Some(peaks) = peaks {
-            let style = self.lane_style(stem, colour, t.text_faint);
+            let style = self.lane_style(ui.ctx(), stem, colour, t.text_faint);
             for &(x0, x1) in &drawn {
                 // Drawn taller than the lane: a stem is much quieter than
                 // the mix, so at its own level its wave would stay a sliver;
@@ -654,8 +654,20 @@ impl DeckView {
     /// A lane's waveform: in the stem's colour at full volume, turning to
     /// grey (`muted`) as the volume goes down, grey at zero and when muted,
     /// so a silent stem's shape stays readable.
-    fn lane_style(&self, stem: usize, colour: Color32, muted: Color32) -> waveform::WaveStyle {
+    /// An Overbridge deck's lanes draw in the deck's waveform look (the
+    /// User, 2026-12-23), a muted one in grey; a track's in its stem's
+    /// colour.
+    fn lane_style(
+        &self,
+        ctx: &egui::Context,
+        stem: usize,
+        colour: Color32,
+        muted: Color32,
+    ) -> waveform::WaveStyle {
         let controls = self.stem_controls[stem];
+        if self.plays_a_box() && !controls.mute {
+            return waveform::WaveStyle::get(ctx);
+        }
         let shade = lane_shade(colour, muted, controls.mute, controls.volume);
         waveform::WaveStyle {
             mode: waveform::WaveMode::Mono,

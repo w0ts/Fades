@@ -690,3 +690,39 @@ fn the_box_s_scope_locks_to_the_beat_from_its_switch() {
         "locked and kept"
     );
 }
+
+/// An Overbridge deck keeps its own lanes switch: the row's other deck
+/// does not take it, nor give it theirs (the User, 2026-12-23).
+#[test]
+fn an_overbridge_deck_s_lanes_switch_is_its_own() {
+    use crate::deck_view::BigView::{Off, StemLanes, Waveform};
+    let mut h = plugged("dn2-own-lanes");
+    let state = h.app.engine_state();
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
+    h.frame();
+    let at = |h: &Harness, d: usize| h.app.decks[d].parts().big_view;
+    let parts = h.app.decks[0].parts().with_big_view(StemLanes);
+    h.app.decks[0].set_parts(parts);
+    h.frame();
+    let parts = h.app.decks[1].parts().with_big_view(Waveform);
+    h.app.decks[1].set_parts(parts);
+    h.frame();
+    assert_eq!(
+        (at(&h, 0), at(&h, 1)),
+        (StemLanes, Waveform),
+        "each its own"
+    );
+    let saved = h.app.settings.deck_parts.map(|p| p.big_view);
+    assert_eq!(saved[..2], [StemLanes, Waveform], "saved so");
+    h.app.restore_deck_layouts();
+    assert_eq!(
+        (at(&h, 0), at(&h, 1)),
+        (StemLanes, Waveform),
+        "read back so"
+    );
+    // Hidden goes for the row.
+    let parts = h.app.decks[1].parts().with_big_view(Off);
+    h.app.decks[1].set_parts(parts);
+    h.frame();
+    assert_eq!((at(&h, 0), at(&h, 1)), (Off, Off), "hidden for the row");
+}

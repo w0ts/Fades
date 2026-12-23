@@ -259,6 +259,11 @@ impl DeckView {
         }
     }
 
+    /// Whether the deck plays an Overbridge box.
+    pub fn plays_a_box(&self) -> bool {
+        self.dn2.look.is_some()
+    }
+
     /// The recording of what comes in, on a live input or an Overbridge
     /// deck.
     pub(super) fn recording(&self) -> Option<&waveform::live::LivePeaks> {
