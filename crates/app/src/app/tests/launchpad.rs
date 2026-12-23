@@ -238,3 +238,24 @@ fn the_launchpad_s_settings_are_saved_with_the_app_s() {
         "an unreadable value is the defaults"
     );
 }
+
+/// Quitting waits for the Launchpad to leave: its pads dark and back to
+/// its own mode before the app ends (the User, 2026-12-23).
+#[test]
+fn quitting_leaves_the_launchpad_dark_before_the_app_ends() {
+    let mut r = rig("launchpad-quit");
+    r.wishes_on(0);
+    r.until("the Launchpad in its programmer mode", programmer_mode);
+    let before = seen(&r.seen).to_pad.len();
+    r.h.app.launchpads.quit();
+    let s = seen(&r.seen);
+    assert!(back_to_own_mode(&s), "back to its own mode, no frame after");
+    assert!(
+        s.to_pad[before..]
+            .iter()
+            .any(|(port, _)| *port == PadPort::Lights),
+        "its lights sent off"
+    );
+    drop(s);
+    assert_eq!(r.h.app.launchpads.runs_for(), None);
+}

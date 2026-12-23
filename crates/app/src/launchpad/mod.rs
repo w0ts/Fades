@@ -32,6 +32,7 @@ struct Thread {
     sessions: Receiver<Session>,
     facts: Option<Facts>,
     taken: Vec<String>,
+    handle: std::thread::JoinHandle<()>,
 }
 
 /// The Launchpad side of the app.
@@ -155,11 +156,15 @@ impl Launchpads {
         let spawned = std::thread::Builder::new()
             .name("launchpad".into())
             .spawn(move || worker.run(&inbox));
-        if let Err(e) = spawned {
-            log::warn!("Launchpad: {e}");
-            return;
-        }
+        let handle = match spawned {
+            Ok(handle) => handle,
+            Err(e) => {
+                log::warn!("Launchpad: {e}");
+                return;
+            }
+        };
         self.thread = Some(Thread {
+            handle,
             deck,
             line,
             events,
@@ -177,6 +182,29 @@ impl Launchpads {
         }
     }
 }
+
+impl Launchpads {
+    /// The app quits: the thread leaves (the Launchpad's pads dark, back to
+    /// its own mode, live control given back), waited for a moment so the
+    /// app does not end before it (the User, 2026-12-23).
+    pub fn quit(&mut self) {
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        drop(thread.events.send(Event::Quit));
+        let start = std::time::Instant::now();
+        while !thread.handle.is_finished() && start.elapsed() < QUIT_WAIT {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if !thread.handle.is_finished() {
+            log::warn!("Launchpad: still leaving at quit");
+        }
+    }
+}
+
+/// How long the quit waits for the Launchpad to leave: it sends a few
+/// messages, done in a few milliseconds.
+const QUIT_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl Drop for Launchpads {
     fn drop(&mut self) {

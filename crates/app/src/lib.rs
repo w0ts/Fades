@@ -996,6 +996,9 @@ impl Drop for App {
         let mut t = Instant::now();
         addon::quit();
         step("addons", &mut t);
+        // Before the box goes: the Launchpad gives its live control back.
+        self.launchpads.quit();
+        step("Launchpad", &mut t);
         #[cfg(any(target_os = "macos", windows))]
         self.dn2.leave();
         step("DN2", &mut t);
