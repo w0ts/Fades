@@ -1050,6 +1050,9 @@ mod tests {
         assert!(hint("", false).starts_with("Not tried with the real device yet"));
         assert!(hint("No jogs.", false).starts_with("No jogs.\n\nNot tried"));
         assert!(fades_control::profile::native_tested(
+            fades_control::kontrol::s4mk2::NAME
+        ));
+        assert!(!fades_control::profile::native_tested(
             fades_control::s4mk3::NAME
         ));
         assert!(!fades_control::profile::native_tested(

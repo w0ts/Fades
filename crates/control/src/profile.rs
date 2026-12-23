@@ -27,7 +27,7 @@ pub struct Profile {
     pub tested: bool,
 }
 
-const TESTED_NATIVE: &[&str] = &[crate::s4mk3::NAME];
+const TESTED_NATIVE: &[&str] = &[crate::kontrol::s4mk2::NAME];
 
 pub fn native_tested(name: &str) -> bool {
     TESTED_NATIVE.contains(&name)
