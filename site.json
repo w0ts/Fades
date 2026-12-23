@@ -2,9 +2,9 @@
   "site": {"name": "Fades", "prefix": "Fades", "repo": "https://github.com/w0ts/Fades"},
   "nav": [
     {"href": "", "label": "About"},
-    {"href": "install.html", "label": "Installer"},
     {"href": "help.html", "label": "Manual"},
-    {"href": "controllers.html", "label": "Controllers"}
+    {"href": "controllers.html", "label": "Controllers"},
+    {"href": "overbridge.html", "label": "Overbridge"}
   ],
   "build": [
     {"copy": "web/", "why": "the user pages, one per tab (the README is for developers); the w0ts header and the tabs go into <!--w0ts:header-->"},
