@@ -183,6 +183,9 @@ pub enum Icon {
     /// The crossfader: a slot across, an upright cap on it left of the
     /// middle.
     Crossfader,
+    /// Two rings overlapping side by side: left and right, the stereo
+    /// spread.
+    Stereo,
     /// One ring: one FX unit.
     OneUnit,
     /// Two rings side by side: two FX units.
@@ -658,6 +661,7 @@ pub fn paint_icon(painter: &Painter, c: Pos2, icon: Icon, ink: Color32) {
         Icon::Crossfader => icons::crossfader(painter, c, ink),
         Icon::OneUnit => icons::units(painter, c, ink, &[(0.0, 0.0)]),
         Icon::TwoUnits => icons::units(painter, c, ink, &[(-3.5, 0.0), (3.5, 0.0)]),
+        Icon::Stereo => icons::stereo(painter, c, ink),
         Icon::FourUnits => icons::units(
             painter,
             c,

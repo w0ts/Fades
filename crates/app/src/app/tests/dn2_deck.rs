@@ -804,3 +804,29 @@ fn a_digitone_ii_deck_s_panel_shows_its_four_lanes_and_their_controls_where_plac
     assert_eq!(lanes.len(), fades_engine::STEMS);
     assert!(lanes[0].left() < on_lanes, "wider without their controls");
 }
+
+/// An Overbridge deck's switches stay in one place, over its waveform's
+/// top right, whether the analysers show or not (the User, 2026-12-23).
+#[test]
+fn the_box_s_switches_stay_in_place_with_or_without_the_analysers() {
+    let mut h = plugged("dn2-switches-stay");
+    let state = h.app.engine_state();
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
+    h.frame();
+    h.ui_frame();
+    let at = |h: &super::Harness| {
+        let view = h.app.decks[0].live_view.as_ref().expect("the box's viewer");
+        view.drawn.and_then(|d| d.switches).expect("the switches")
+    };
+    let with = at(&h);
+    h.app.settings.live_input.boxes[0] = crate::live_input::DeckInput {
+        stereo: false,
+        show: crate::live_input::Show::Neither,
+        ..crate::live_input::DeckInput::default()
+    };
+    h.ui_frame();
+    h.ui_frame();
+    let card = h.app.decks[0].card_rect().expect("drawn");
+    assert_eq!(at(&h)[0].left(), with[0].left(), "the same place");
+    assert!(with[0].left() > card.center().x, "at the right: {with:?}");
+}

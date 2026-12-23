@@ -20,10 +20,12 @@ use crate::deck_view::DeckView;
 use crate::i18n::tr;
 use crate::theme::{self, Theme};
 use crate::toolkit::Type;
-use crate::toolkit::{self, Knob, knob::Caption};
+use crate::toolkit::{self, Icon, Knob, knob::Caption};
 
 const SWITCH_TEXT: f32 = 9.0;
 const SWITCH_HEIGHT: f32 = 15.0;
+/// An icon switch's width.
+const ICON_SWITCH: f32 = 22.0;
 /// The scope's share of the width when both show.
 const SCOPE_SHARE: f32 = 0.38;
 /// The place a folded deck's caption takes above its view.
@@ -97,7 +99,7 @@ pub(crate) fn folded(deck: &mut DeckView, ui: &mut Ui, place: Rect) -> Pos2 {
 /// over it the switches when it shows alone.
 fn wave_and_switches(deck: &mut DeckView, ui: &mut Ui, wave: Rect) {
     deck.paint_recording(ui, wave);
-    deck.panel_switches(ui, wave, false);
+    deck.panel_switches(ui, wave);
 }
 
 impl DeckView {
@@ -106,23 +108,23 @@ impl DeckView {
     /// shows alone: at its left over the one waveform, beside the loop's
     /// switch over the stem lanes (`lanes`, whose controls take the left;
     /// the User, 2026-12-23).
-    pub(crate) fn panel_switches(&mut self, ui: &mut Ui, wave: Rect, lanes: bool) {
+    pub(crate) fn panel_switches(&mut self, ui: &mut Ui, wave: Rect) {
         let Some(view) = self.live_view.as_deref_mut() else {
             return;
         };
-        let looped = view.from_box.then(|| loop_switch(ui, view, wave));
-        if view.settings.only_waveform() {
-            let placed = match looped {
-                Some(beside) if lanes => {
-                    let area =
-                        Rect::from_x_y_ranges(wave.left()..=beside.left() - 2.0, wave.y_range());
-                    switches(ui, view, area, false)
-                }
-                _ => switches(ui, view, wave, true),
-            };
-            if let Some(drawn) = &mut view.drawn {
-                drawn.switches = Some(placed);
-            }
+        let placed = if view.from_box {
+            // Always in one place, as icons: left of LOOP at the top right
+            // (the User, 2026-12-23).
+            let beside = loop_switch(ui, view, wave);
+            let area = Rect::from_x_y_ranges(wave.left()..=beside.left() - 2.0, wave.y_range());
+            Some(icon_switches(ui, view, area))
+        } else {
+            view.settings
+                .only_waveform()
+                .then(|| switches(ui, view, wave, true))
+        };
+        if let (Some(placed), Some(drawn)) = (placed, &mut view.drawn) {
+            drawn.switches = Some(placed);
         }
     }
 }
@@ -489,8 +491,9 @@ fn analysers(
             t.text_faint,
         );
     }
-    let switches = switches(ui, view, area, false);
-    (spectrum_rect, scope_rect, Some(switches))
+    // An Overbridge deck's switches stay over its waveform, beside LOOP.
+    let switches = (!view.from_box).then(|| switches(ui, view, area, false));
+    (spectrum_rect, scope_rect, switches)
 }
 
 /// Bars per band on a log frequency scale, each in its level's colour
@@ -630,6 +633,15 @@ impl Switch {
         }
     }
 
+    /// Its icon, for an Overbridge deck's switches over its waveform.
+    fn icon(self) -> Icon {
+        match self {
+            Self::Stereo => Icon::Stereo,
+            Self::Spectrum => Icon::Spectrum,
+            Self::Scope => Icon::Wave,
+        }
+    }
+
     fn hint(self) -> &'static str {
         match self {
             Self::Stereo => tr("Show or hide the stereo spread"),
@@ -671,11 +683,12 @@ const STEP_BUTTONS_WIDTH: f32 = 48.0;
 /// stands still as a loop of bars instead of scrolling.
 fn loop_switch(ui: &mut Ui, view: &mut LiveView, wave: Rect) -> Rect {
     let p = toolkit::palette();
-    let text = tr("LOOP");
-    let width = toolkit::button::width(ui, text, SWITCH_TEXT);
     let place = Rect::from_min_size(
-        pos2(wave.right() - STEP_BUTTONS_WIDTH - width, wave.top() + 2.0),
-        vec2(width, SWITCH_HEIGHT),
+        pos2(
+            wave.right() - STEP_BUTTONS_WIDTH - ICON_SWITCH,
+            wave.top() + 2.0,
+        ),
+        vec2(ICON_SWITCH, SWITCH_HEIGHT),
     );
     let looped = view.settings.looped;
     let hint = if looped {
@@ -686,10 +699,9 @@ fn loop_switch(ui: &mut Ui, view: &mut LiveView, wave: Rect) -> Rect {
     let clicked = ui
         .put(
             place,
-            toolkit::Button::new(text)
+            toolkit::Button::icon(Icon::Loop)
                 .lit(looped)
                 .color(p.lit)
-                .text_size(SWITCH_TEXT)
                 .size(place.size()),
         )
         .on_hover_text(hint)
@@ -701,6 +713,38 @@ fn loop_switch(ui: &mut Ui, view: &mut LiveView, wave: Rect) -> Rect {
         });
     }
     place
+}
+
+/// An Overbridge deck's STEREO, SPEC and SCOPE as icons at the right end
+/// of `area`, lit blue while on: where each was drawn, left to right.
+fn icon_switches(ui: &mut Ui, view: &mut LiveView, area: Rect) -> [Rect; 3] {
+    let p = toolkit::palette();
+    let mut settings = view.settings;
+    let mut places = [Rect::NOTHING; 3];
+    let mut left = area.right() - 3.0 * (ICON_SWITCH + 2.0);
+    for (i, switch) in Switch::ALL.into_iter().enumerate() {
+        let place = Rect::from_min_size(
+            pos2(left, area.top() + 2.0),
+            vec2(ICON_SWITCH, SWITCH_HEIGHT),
+        );
+        left = place.right() + 2.0;
+        places[i] = place;
+        let clicked = ui
+            .put(
+                place,
+                toolkit::Button::icon(switch.icon())
+                    .lit(switch.on(settings))
+                    .color(p.lit)
+                    .size(place.size()),
+            )
+            .on_hover_text(switch.hint())
+            .clicked();
+        if clicked {
+            settings = switch.toggled(settings, view.from_box);
+        }
+    }
+    view.edit(settings);
+    places
 }
 
 /// STEREO, SPEC and SCOPE in the analysers' top right corner (`area`'s),

@@ -695,6 +695,13 @@ pub fn units(painter: &Painter, c: Pos2, ink: Color32, at: &[(f32, f32)]) {
     }
 }
 
+/// Two rings overlapping side by side: left and right.
+pub fn stereo(painter: &Painter, c: Pos2, ink: Color32) {
+    for dx in [-2.5, 2.5] {
+        painter.circle_stroke(pos2(c.x + dx, c.y), 4.0, Stroke::new(LINE, ink));
+    }
+}
+
 // The icons of the deck's panel tabs.
 
 pub fn move_arrows(painter: &Painter, c: Pos2, ink: Color32) {

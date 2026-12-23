@@ -91,7 +91,7 @@ impl DeckView {
         let lane = ((wave.height() - gaps) / fades_engine::STEMS as f32).max(1.0);
         let child = &mut ui.new_child(UiBuilder::new().max_rect(wave));
         self.stem_row(child, state, (lane, ZoomKind::Deck), (true, controls), out);
-        self.panel_switches(ui, wave, true);
+        self.panel_switches(ui, wave);
     }
 
     /// Play (the deck's own play button), SYNC (always on: the box
