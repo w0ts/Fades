@@ -651,17 +651,17 @@ impl DeckView {
                 egui::vec2(rect.width(), wave.height() * LANE_GAIN),
             );
             let x = rect.left() + rect.width() * looped.playhead as f32;
-            let parts = [
-                (rect.left(), x, looped.this_pass),
-                (x, rect.right(), looped.last_pass),
-            ];
+            let [this, before] = looped.whole_passes();
+            let parts = [(rect.left(), x, this), (x, rect.right(), before)];
             for (slot, (left, right, seconds)) in parts.into_iter().enumerate() {
                 if right - left >= 1.0 {
-                    let part = egui::Rect::from_x_y_ranges(left..=right, tall.y_range());
+                    // The whole pass over the whole lane, cut at the
+                    // playhead: its pixels stay put frame to frame.
+                    let part = egui::Rect::from_x_y_ranges(left..=right, rect.y_range());
                     let clipped = painter.with_clip_rect(part.intersect(rect));
                     self.paint_lane(
                         ui,
-                        (&clipped, part),
+                        (&clipped, tall),
                         peaks,
                         (seconds, seconds.0),
                         (stem, slot),

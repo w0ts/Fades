@@ -66,6 +66,19 @@ pub fn place(head_s: f64, beat_at_head: f64, bpm: f64, bars: u8) -> Option<Loop>
     })
 }
 
+impl Loop {
+    /// The two passes as whole loops across the width, this pass's and
+    /// the one before's, each from its first bar line: each drawn over the
+    /// whole width and cut at the playhead, every pixel stays on the same
+    /// moment of the recording from frame to frame (no shimmer as the
+    /// playhead moves by parts of a pixel; the User, 2026-12-23).
+    pub fn whole_passes(&self) -> [(f64, f64); 2] {
+        let span = self.this_pass.1 - self.last_pass.0;
+        let start = self.this_pass.0;
+        [(start, start + span), (start - span, start)]
+    }
+}
+
 /// A change of the clock's beat against the recording beyond this (beats)
 /// is a jump (a resync, a new run, the clock moved): taken at once.
 const JUMP_BEATS: f64 = 0.25;
@@ -121,6 +134,24 @@ impl BeatClock {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn each_pass_spans_the_whole_loop_from_its_first_bar_line() {
+        // 4 bars at 120 bpm: 8 s; the head 3 s into this pass.
+        let at = |head: f64| place(head, (head - 1.0) * 2.0, 120.0, 4).unwrap();
+        let l = at(13.0);
+        let [this, before] = l.whole_passes();
+        assert!(
+            (this.0 - 9.0).abs() < 1e-9 && (this.1 - 17.0).abs() < 1e-9,
+            "{this:?}"
+        );
+        assert!(
+            (before.0 - 1.0).abs() < 1e-9 && (before.1 - 9.0).abs() < 1e-9,
+            "{before:?}"
+        );
+        // A moment later the same windows: the pixels stay put.
+        assert_eq!(at(13.004).whole_passes(), l.whole_passes());
+    }
+
     use super::*;
 
     #[test]

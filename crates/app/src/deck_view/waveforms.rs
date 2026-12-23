@@ -203,19 +203,21 @@ impl DeckView {
         ),
     ) {
         let x = rect.left() + rect.width() * looped.playhead as f32;
+        let [this, before] = looped.whole_passes();
         let parts = [
-            (rect.left(), x, looped.this_pass, "panel", texture),
-            (x, rect.right(), looped.last_pass, "panel loop", second),
+            (rect.left(), x, this, "panel", texture),
+            (x, rect.right(), before, "panel loop", second),
         ];
         for (left, right, window, view, texture) in parts {
             if right - left < 1.0 {
                 continue;
             }
+            // The whole pass over the whole width, cut at the playhead.
             let part = Rect::from_x_y_ranges(left..=right, rect.y_range());
             let painter = painter.with_clip_rect(part);
             self.paint_zoomed(
                 ui,
-                (&painter, part, window),
+                (&painter, rect, window),
                 (peaks, window.0),
                 (view, texture),
             );
