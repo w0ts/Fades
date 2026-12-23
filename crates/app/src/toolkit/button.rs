@@ -459,6 +459,16 @@ pub fn icon_text_width(ui: &Ui, text: &str, text_size: f32) -> f32 {
     width(ui, text, text_size) + 2.0 * ICON_HALF + ICON_GAP
 }
 
+/// A menu's row (`left`) in a justified column (a menu) is as wide as the
+/// column, so its fill never stops after the words; elsewhere `natural`.
+fn row_width(ui: &Ui, left: bool, natural: f32) -> f32 {
+    if left && ui.layout().horizontal_justify() {
+        natural.max(ui.available_width())
+    } else {
+        natural
+    }
+}
+
 impl Widget for Button<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let p = palette();
@@ -473,7 +483,7 @@ impl Widget for Button<'_> {
             };
         let size = self
             .size
-            .unwrap_or_else(|| vec2(natural, self.text_size + 10.0));
+            .unwrap_or_else(|| vec2(row_width(ui, self.left, natural), self.text_size + 10.0));
         let size = filled_size(ui).map_or(size, |f| vec2(f.x, size.y.max(f.y)));
         let (rect, response) = ui.allocate_exact_size(size, self.sense);
         let pressed = response.is_pointer_button_down_on();
@@ -833,6 +843,32 @@ mod tests {
         assert_eq!(fill(Lit::Off, c, true, false), p.control_hover);
         assert_eq!(fill(Lit::Off, c, true, true), p.control_press);
         assert_eq!(Lit::from(true), Lit::On);
+    }
+
+    /// The width a short menu row gets, drawn in a 200-wide column laid
+    /// out `layout`.
+    fn menu_row_width(layout: eframe::egui::Layout) -> f32 {
+        let ctx = eframe::egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts());
+        let mut width = 0.0;
+        let mut output = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+            ui.allocate_ui_with_layout(vec2(200.0, 100.0), layout, |ui| {
+                ui.set_width(200.0);
+                width = ui.add(Button::new("MP3").left()).rect.width();
+            });
+        });
+        output.textures_delta.clear();
+        width
+    }
+
+    #[test]
+    fn a_menu_row_fills_a_justified_column_and_keeps_its_width_elsewhere() {
+        use eframe::egui::{Align, Layout};
+        assert_eq!(
+            menu_row_width(Layout::top_down_justified(Align::Min)),
+            200.0
+        );
+        assert!(menu_row_width(Layout::top_down(Align::Min)) < 100.0);
     }
 
     /// The shapes of the metronome's icon button drawn alone, `on` or not,
