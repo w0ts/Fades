@@ -414,7 +414,15 @@ impl DeckView {
     ) -> Option<egui::Rect> {
         let (info, there) = self.stem_info();
         let state = &self.scrolled(state);
-        let window = self.zoom_window(state, kind);
+        // An Overbridge deck's lanes in its panel come in from the right,
+        // the newest at its edge, as its one waveform (the User,
+        // 2026-12-23).
+        let window = match self.recorded_head() {
+            Some(head) if kind == ZoomKind::Deck && self.plays_a_box() => {
+                (head - 2.0 * self.zoom_of(ZoomKind::Deck), head)
+            }
+            _ => self.zoom_window(state, kind),
+        };
         let ready = lanes && self.lanes_ready();
         let t = theme::get(ui.ctx());
         ui.spacing_mut().item_spacing.y = LANE_GAP;
@@ -641,7 +649,7 @@ impl DeckView {
                 (rect.left(), x, looped.this_pass),
                 (x, rect.right(), looped.last_pass),
             ];
-            for (left, right, seconds) in parts {
+            for (slot, (left, right, seconds)) in parts.into_iter().enumerate() {
                 if right - left >= 1.0 {
                     let part = egui::Rect::from_x_y_ranges(left..=right, tall.y_range());
                     let clipped = painter.with_clip_rect(part.intersect(rect));
@@ -650,7 +658,7 @@ impl DeckView {
                         (&clipped, part),
                         peaks,
                         (seconds, seconds.0),
-                        (stem, 0),
+                        (stem, slot),
                         &style,
                     );
                 }
@@ -676,7 +684,7 @@ impl DeckView {
                     (&painter, part),
                     peaks,
                     (seconds, position_s),
-                    (stem, 1),
+                    (stem, 2),
                     &style,
                 );
             }
@@ -699,7 +707,8 @@ impl DeckView {
     /// `position_s`) in `style`: the spectrum's look as a density picture,
     /// as the one waveform draws it (a box's recording has no spectrogram:
     /// those looks draw it too), any other look column by column. `slot`
-    /// tells the lane's parts apart (its picture kept between frames).
+    /// tells the lane's parts apart, each its own picture kept between
+    /// frames (the loop's two passes, the scrolling lane).
     fn paint_lane(
         &self,
         ui: &Ui,
