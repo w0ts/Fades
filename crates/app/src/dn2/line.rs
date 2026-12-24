@@ -3,7 +3,7 @@
 //! message the DN2 sends (its `SysEx` and its real-time bytes). The port is
 //! the keeper's (`port::KeeperPort`), opened once.
 
-pub use launchpad::run::{Line as Dn2Line, Listener};
+pub use launchpad::run::Line as Dn2Line;
 
 /// Whether a message from the DN2 is one a listener hears: a `SysEx` or a
 /// transport real-time byte (clock, start, continue, stop).

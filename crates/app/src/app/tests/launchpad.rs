@@ -10,10 +10,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use launchpad::lpx::Model;
+use launchpad::run::Listener;
 
 use super::Harness;
 use crate::dn2::Runtime;
-use crate::dn2::line::{Dn2Line, Listener};
+use crate::dn2::line::Dn2Line;
 use crate::launchpad::Launchpads;
 use crate::status::DeckType;
 use launchpad::run::worker::{Event, Opener, Pad, PadPort};

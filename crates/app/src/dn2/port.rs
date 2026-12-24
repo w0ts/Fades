@@ -15,12 +15,13 @@ use fades_dn2::usb::{BoxId, boxes_on_usb};
 use fades_dn2::wishes::buildinfo::BuildInfoAsk;
 use fades_dn2::wishes::cue_lease::CueLease;
 use fades_dn2::wishes::frame;
+use launchpad::run::Listener;
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use wishmidi::usbmode::{CMD_USB_MODE, REPLY_TIMEOUT, UsbModeRequest};
 use wishmidi::{KeeperConfig, KeeperState, UsbModeKeeper};
 
 use super::firmware::{self, Detect, Firmware};
-use super::line::{Dn2Line, Listener};
+use super::line::Dn2Line;
 use super::name_ask::NameAsk;
 use super::{OWN_USB, is_dn2_port, offered_boxes, plays_here};
 use crate::i18n::tr;
