@@ -566,7 +566,7 @@ pub struct Settings {
     /// Each live input deck's trim and what its view shows.
     pub live_input: crate::live_input::LiveInputSettings,
     /// The Launchpad pages' settings (layout, octave, track pads…), as
-    /// `fades_launchpad::prefs::Prefs` stores them; empty: the defaults.
+    /// `launchpad::prefs::Prefs` stores them; empty: the defaults.
     pub launchpad: Vec<u8>,
     /// Each deck's timecode control (records on turntables).
     pub timecode: crate::timecode::TimecodeSettings,

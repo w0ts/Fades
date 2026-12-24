@@ -40,7 +40,8 @@ fades-control = { path = "../control", default-features = false }
 fades-decode = { path = "../decode" }
 fades-dsp = { path = "../dsp" }
 fades-dn2 = { path = "../dn2" }
-fades-launchpad = { path = "../launchpad" }
+# A Launchpad playing a Wishes box: shared with the Wishes app, which has it
+launchpad = { path = "../../vendor/dn2-wishes/app/crates/launchpad" }
 fades-encode = { path = "../encode" }
 fades-engine = { path = "../engine", default-features = false }
 fades-formats = { path = "../formats" }

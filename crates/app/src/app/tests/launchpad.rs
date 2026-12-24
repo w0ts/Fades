@@ -9,14 +9,14 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use fades_launchpad::lpx::Model;
+use launchpad::lpx::Model;
 
 use super::Harness;
 use crate::dn2::Runtime;
 use crate::dn2::line::{Dn2Line, Listener};
 use crate::launchpad::Launchpads;
-use crate::launchpad::worker::{Event, Opener, Pad, PadPort};
 use crate::status::DeckType;
+use launchpad::run::worker::{Event, Opener, Pad, PadPort};
 
 /// What the fakes saw.
 #[derive(Default, Debug)]
@@ -53,10 +53,6 @@ impl Dn2Line for FakeLine {
     fn listen(&self, to: Option<Listener>) {
         *self.listener.lock().unwrap_or_else(PoisonError::into_inner) = to;
     }
-    #[cfg(any(target_os = "macos", windows))]
-    fn is_open(&self) -> bool {
-        true
-    }
 }
 
 #[derive(Debug)]
@@ -82,7 +78,7 @@ impl Opener for FakeOpener {
             return None;
         }
         s.pad_events = Some(events.clone());
-        let model = fades_launchpad::lpx::find("LPX MIDI")?;
+        let model = launchpad::lpx::find("LPX MIDI")?;
         Some((
             model,
             "LPX MIDI".into(),
@@ -219,10 +215,10 @@ fn a_launchpad_a_dj_controller_uses_is_left_alone() {
 #[test]
 fn the_launchpad_s_settings_are_saved_with_the_app_s() {
     let mut h = Harness::new("launchpad-prefs");
-    let changed = fades_launchpad::prefs::Prefs {
+    let changed = launchpad::prefs::Prefs {
         octave: 5,
         fixed_vel: true,
-        ..fades_launchpad::prefs::Prefs::default()
+        ..launchpad::prefs::Prefs::default()
     };
     h.app.launchpads.load_prefs(&changed.to_bytes());
     h.frame();
@@ -234,7 +230,7 @@ fn the_launchpad_s_settings_are_saved_with_the_app_s() {
     again.load_prefs(b"garbage");
     assert_eq!(
         again.prefs_bytes(),
-        fades_launchpad::prefs::Prefs::default().to_bytes(),
+        launchpad::prefs::Prefs::default().to_bytes(),
         "an unreadable value is the defaults"
     );
 }

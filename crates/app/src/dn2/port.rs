@@ -99,6 +99,14 @@ impl std::fmt::Debug for LiveTap {
 }
 
 impl LiveTap {
+    /// The port is open.
+    fn is_open(&self) -> bool {
+        self.out
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
     fn set_out(&self, out: Option<MidiOutputConnection>) {
         *self.out.lock().unwrap_or_else(PoisonError::into_inner) = out;
     }
@@ -132,13 +140,6 @@ impl Dn2Line for LiveTap {
 
     fn listen(&self, to: Option<Listener>) {
         *self.listener.lock().unwrap_or_else(PoisonError::into_inner) = to;
-    }
-
-    fn is_open(&self) -> bool {
-        self.out
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some()
     }
 }
 

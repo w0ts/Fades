@@ -4,7 +4,7 @@
 //! them.
 
 use fades_engine::EngineState;
-use fades_launchpad::host::Facts;
+use launchpad::host::Facts;
 
 use crate::App;
 

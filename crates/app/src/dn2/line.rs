@@ -3,20 +3,7 @@
 //! message the DN2 sends (its `SysEx` and its real-time bytes). The port is
 //! the keeper's (`port::KeeperPort`), opened once.
 
-/// Who hears the DN2's messages.
-pub type Listener = Box<dyn Fn(&[u8]) + Send>;
-
-/// One DN2's MIDI port, shared.
-pub trait Dn2Line: Send + Sync + std::fmt::Debug {
-    /// Sends one whole message now; `false` when the port is not open.
-    fn send(&self, bytes: &[u8]) -> bool;
-    /// Every message the DN2 sends from now on goes to `to` (`None`:
-    /// nobody listens any more). `to` runs on the port's own thread.
-    fn listen(&self, to: Option<Listener>);
-    /// The port is open.
-    #[cfg(any(target_os = "macos", windows))]
-    fn is_open(&self) -> bool;
-}
+pub use launchpad::run::{Line as Dn2Line, Listener};
 
 /// Whether a message from the DN2 is one a listener hears: a `SysEx` or a
 /// transport real-time byte (clock, start, continue, stop).

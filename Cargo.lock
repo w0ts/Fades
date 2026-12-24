@@ -1993,7 +1993,6 @@ dependencies = [
  "fades-encode",
  "fades-engine",
  "fades-formats",
- "fades-launchpad",
  "fades-library",
  "fades-link",
  "fades-mixer",
@@ -2005,6 +2004,7 @@ dependencies = [
  "getrandom 0.4.3",
  "if-addrs 0.13.4",
  "image",
+ "launchpad",
  "log",
  "midir",
  "muda",
@@ -2174,13 +2174,6 @@ dependencies = [
  "fades-dsp",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "fades-launchpad"
-version = "0.6.0"
-dependencies = [
- "fades-dn2",
 ]
 
 [[package]]
@@ -3582,6 +3575,15 @@ dependencies = [
  "euclid",
  "polycool",
  "smallvec",
+]
+
+[[package]]
+name = "launchpad"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "midir",
+ "wishmidi",
 ]
 
 [[package]]
