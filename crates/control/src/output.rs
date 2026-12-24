@@ -657,7 +657,7 @@ mod tests {
     fn a_hotcue_light_takes_the_cues_colour() {
         let mut row = OutMapping::new(note(4), Action::Hotcue { deck: 0, slot: 1 });
         row.colours = Some(Palette::Sp404);
-        row.midi_range = (0, 19);
+        row.midi_range = (0, 3);
         let mut f = Feedback::default();
         let mut s = Sender::default();
         let mut sent = |f: &Feedback| {
@@ -672,9 +672,9 @@ mod tests {
         assert_eq!(sent(&f), [[0x91, 4, 0]], "no cue");
         f.decks[0].hotcues[1] = HotcueKind::Cue;
         f.decks[0].hotcue_colours[1] = [255, 0, 0];
-        assert_eq!(sent(&f), [[0x91, 4, 0x11]]);
+        assert_eq!(sent(&f), [[0x91, 4, 0x01]]);
         f.decks[0].hotcue_colours[1] = [0, 60, 255];
-        assert_eq!(sent(&f), [[0x91, 4, 0x13]], "a new colour shows at once");
+        assert_eq!(sent(&f), [[0x91, 4, 0x03]], "a new colour shows at once");
     }
 
     #[test]

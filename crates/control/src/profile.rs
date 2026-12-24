@@ -330,12 +330,22 @@ mod tests {
             is(Action::Hotcue { deck: 1, slot: 7 })
         );
         assert_eq!(
-            press([0xB4, 0x31, 0x7F]),
+            press([0xB4, 0x32, 0x7F]),
             is(Action::LoopSize {
                 deck: 0,
-                beats: 0.25
+                beats: 4.0
             })
         );
+        for (pad, step) in [(0x33, -1.0), (0x34, 1.0)] {
+            assert_eq!(
+                press([0xB4, pad, 0x7F]),
+                [(Action::LoopSizeStep { deck: 0 }, Trigger::Delta(step))]
+            );
+        }
+        for o in &for_port("SP-404MKII").unwrap().outputs {
+            let (off, on) = o.midi_range;
+            assert!(off == 0 || off == on + 16, "dim is 16 up: {:?}", o.action);
+        }
         for (row, stem) in [3, 2, 1, 0].into_iter().enumerate() {
             let mute = Action::Stem {
                 deck: 1,
