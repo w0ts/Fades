@@ -1197,6 +1197,11 @@ impl App {
     /// Where the decks and the mixer go in rows `width` wide: worked out
     /// from what each deck and channel shows, before anything is drawn.
     pub(crate) fn layout_plan(&self, width: f32) -> crate::layout_plan::Plan {
+        self.layout_plan_in(width, self.decks_room)
+    }
+
+    /// [`Self::layout_plan`] with `room` for the block's height.
+    pub(crate) fn layout_plan_in(&self, width: f32, room: f32) -> crate::layout_plan::Plan {
         let live: Vec<bool> = self.decks.iter().map(|d| d.live).collect();
         let arrangement = crate::arrangement::arrange(self.settings.deck_count, &live);
         let decks: Vec<_> = self.decks.iter().map(DeckView::shape).collect();
@@ -1208,7 +1213,7 @@ impl App {
             facts: self.mixer.facts(),
             crossfader: self.settings.show_crossfader,
             strips: std::array::from_fn(|d| self.decks.get(d).and_then(DeckView::parallel_strip)),
-            room: self.decks_room,
+            room,
         })
     }
 
@@ -1320,6 +1325,11 @@ impl App {
             if below {
                 self.row_waves(ui, state, (arrangement.decks[n], true), row_width);
             }
+        }
+        if let Some(last) = plan.rows.last() {
+            let left = ui.cursor().left();
+            let across = egui::Rangef::new(left, left + row_width);
+            self.strip_edge(ui, self.decks_top + last.top, across);
         }
         for (action, trigger) in actions {
             self.execute(action, trigger, state);

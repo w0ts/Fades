@@ -2408,7 +2408,7 @@ impl DeckView {
 
     /// The strip above the decks the deck shows its big view in: its own
     /// size's or the one the layout gives it, `Off` for none.
-    pub(super) fn strip_wave(&self) -> WaveAbove {
+    pub(crate) fn strip_wave(&self) -> WaveAbove {
         self.shape().kind.above()
     }
 

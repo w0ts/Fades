@@ -421,12 +421,12 @@ impl App {
     }
 
     /// Off the hub the decks go back to the desktop's own look: what the hub
-    /// sets on them (the touch look, the performance form, the strip's height).
+    /// sets on them (the touch look, the performance form). The strips' heights
+    /// are the desktop's already (`strip_size`).
     pub(crate) fn hub_decks_end(&mut self) {
         for deck in &mut self.decks {
             deck.set_touch_hub(false);
             deck.set_perform(crate::deck_view::Perform::Off);
-            deck.set_strip_height(None);
         }
     }
 

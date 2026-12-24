@@ -140,6 +140,7 @@ mod stem_wash;
 mod stems_to_come;
 mod storage_move;
 mod stream_decks;
+mod strip_size;
 mod tagging_page;
 mod tempo_fold;
 mod timecode;

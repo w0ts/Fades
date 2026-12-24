@@ -475,6 +475,8 @@ struct App {
     /// The height the decks' block may take and leave the browser its
     /// least, this frame.
     decks_room: f32,
+    /// The strips' edge while the User drags it (`strip_size`).
+    strip_drag: Option<app::StripDrag>,
     /// Where the browser started (tests).
     browser_top: f32,
     /// Where the last frame drew each row of decks and its mixer (tests).
@@ -785,6 +787,7 @@ impl App {
             hub_swipe: None,
             decks_top: 0.0,
             decks_room: f32::INFINITY,
+            strip_drag: None,
             browser_top: 0.0,
             drawn_rows: Vec::new(),
             sync_width: 0.0,
@@ -1329,6 +1332,7 @@ impl App {
         if self.decks_top > 0.0 {
             self.prepare_mixer(&state);
             self.decks_room = room.bottom() - self.decks_top - GAP - BROWSER_MIN;
+            self.size_strips(&ctx, room.width());
             self.decks_bottom = self.decks_top + self.layout_plan(room.width()).height;
         }
         // The browser always shows (in the compact hub, its panel opens beside the mixer).

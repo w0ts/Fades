@@ -57,6 +57,48 @@ pub fn wave_height(wave: WaveAbove) -> Option<f32> {
     }
 }
 
+/// The least height a strip is dragged to: the big one's lanes still hold
+/// the stems' controls; the small one is the least already.
+fn least(wave: WaveAbove) -> f32 {
+    match wave {
+        WaveAbove::Off => 0.0,
+        WaveAbove::Small => 35.0,
+        WaveAbove::Big => 68.0,
+    }
+}
+
+/// The most the strips grow, to their usual height.
+pub const MAX_SCALE: f32 = 4.0;
+
+/// The strip's height for `wave` at the `scale` the User dragged, in whole
+/// points.
+pub fn scaled(wave: WaveAbove, scale: f32) -> Option<f32> {
+    // (A hair more: a scale worked out from a height gives it back.)
+    let at = |h: f32| (h * scale.min(MAX_SCALE) + 0.01).floor();
+    wave_height(wave).map(|h| at(h).max(least(wave)))
+}
+
+/// The scale at which the strips `shown` are `total` tall together, as near
+/// as their least and greatest heights allow.
+pub fn scale_for(shown: &[WaveAbove], total: f32) -> f32 {
+    let usual = |which: WaveAbove| -> f32 {
+        let same = shown.iter().filter(|&&w| w == which);
+        same.filter_map(|&w| wave_height(w)).sum()
+    };
+    let (small, big) = (usual(WaveAbove::Small), usual(WaveAbove::Big));
+    if small + big <= 0.0 {
+        1.0
+    } else if total >= small + big {
+        (total / (small + big)).min(MAX_SCALE)
+    } else if big > 0.0 {
+        // Under the usual height only the big ones give.
+        let lowest = least(WaveAbove::Big) / wave_height(WaveAbove::Big).unwrap_or(1.0);
+        ((total - small) / big).clamp(lowest, 1.0)
+    } else {
+        1.0
+    }
+}
+
 /// The room between the deck's letter and the playhead.
 pub const LETTER_GAP: f32 = 6.0;
 
@@ -162,6 +204,38 @@ mod tests {
         assert_eq!(wave_height(Big), Some(91.0));
         assert_eq!(wave_height(Small), Some(35.0));
         assert_eq!(wave_height(Off), None);
+    }
+
+    #[test]
+    fn dragged_strips_grow_and_shrink_within_their_limits() {
+        assert_eq!(scaled(Big, 1.0), Some(91.0));
+        assert_eq!(scaled(Small, 1.0), Some(35.0));
+        assert_eq!(scaled(Off, 2.0), None);
+        assert_eq!(
+            scaled(Big, 0.0),
+            Some(68.0),
+            "its lanes keep their controls"
+        );
+        assert_eq!(scaled(Small, 0.0), Some(35.0));
+        assert_eq!(scaled(Big, 100.0), Some(364.0), "a saved value too large");
+        // Every whole height comes back from its scale.
+        for h in 68_u16..=364 {
+            let h = f32::from(h);
+            assert_eq!(scaled(Big, scale_for(&[Big, Big], 2.0 * h)), Some(h));
+        }
+        // Two sizes grow together; under the usual only the big one gives.
+        let both = scale_for(&[Big, Small], 252.0);
+        assert_eq!(
+            (scaled(Big, both), scaled(Small, both)),
+            (Some(182.0), Some(70.0))
+        );
+        let less = scale_for(&[Big, Small], 115.0);
+        assert_eq!(
+            (scaled(Big, less), scaled(Small, less)),
+            (Some(80.0), Some(35.0))
+        );
+        assert!((scale_for(&[Small], 5.0) - 1.0).abs() < f32::EPSILON);
+        assert!((scale_for(&[], 50.0) - 1.0).abs() < f32::EPSILON);
     }
 
     #[test]

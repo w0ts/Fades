@@ -720,6 +720,17 @@ shrinks both rows' buttons and gaps together; the edge stays shared.
   line), grid (beat lines, the downbeat taller). Each is learnable
   (`DeckPanel`).
 
+## The height of the waveforms above the decks
+
+The bottom edge of the waveforms above the decks (the lowest one, where the
+decks under it start) is dragged to make them taller or shorter, all by the
+same share of their usual height (`app::strip_size`). It lights up in the
+accent colour under the pointer, like the edge of the library's left pane;
+a double-click goes back to the usual height. The decks keep their size: the
+library gives the room, down to its least height. The big strip never gets
+too short for its stem controls, the small one never shorter than usual. In
+a window too short for the height kept, the strips take what there is.
+
 ## Fingers on a waveform
 
 On a touch screen, on every big waveform, in the deck and above the decks:
