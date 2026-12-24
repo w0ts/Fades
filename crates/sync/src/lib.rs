@@ -709,12 +709,11 @@ impl Sync {
         let error = wrap_phase(self.state.clock_beat * multiple + goal - beat);
         if engaging || self.master_beat.jumped || error.abs() > JUMP_THRESHOLD_BEATS {
             // On engaging, beat one of the follower's bar goes onto beat
-            // one of the master's bar. Not when the follower counts two
-            // beats to each of the master's: its bar is then half of one.
-            // A needle drop (`AlignBeat`) takes the nearest beat only.
+            // one of the master's bar; at double tempo two of its bars go
+            // to each of the master's. A needle drop (`AlignBeat`) takes the nearest beat only.
             let beat_only = std::mem::take(&mut self.beat_only[i]);
             let bars = bar
-                .filter(|_| engaging && multiple <= 1.0 && !beat_only)
+                .filter(|_| engaging && !beat_only)
                 .map_or(0.0, |m| bar_shift(beat + error, m * multiple));
             let shift = error + bars;
             deck.set_tempo(tempo);

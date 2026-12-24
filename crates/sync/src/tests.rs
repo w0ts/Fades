@@ -855,6 +855,33 @@ fn sync_puts_beat_one_on_the_masters_beat_one() {
 }
 
 #[test]
+fn at_double_tempo_the_masters_beat_one_falls_on_a_beat_one() {
+    let master_period = 60.0 / 81.33;
+    let period = 60.0 / 151.0;
+    // Wherever in its bar the follower stands.
+    for place in 0..4 {
+        let mut decks = [deck(81.33, 0.0), deck(151.0, 0.3)];
+        let mut sync = Sync::default();
+        sync.handle(Command::SetMaster(Some(0)));
+        decks[0].handle(DeckCommand::Seek {
+            seconds: 13.2 * master_period,
+        });
+        decks[0].handle(DeckCommand::Play);
+        run(&mut sync, &mut decks, 10);
+        decks[1].handle(DeckCommand::Seek {
+            seconds: 0.3 + (40.1 + f64::from(place)) * period,
+        });
+        sync.handle(Command::SetSync(1, true));
+        decks[1].handle(DeckCommand::Play);
+        run(&mut sync, &mut decks, 2);
+        // Two of the follower's beats to each of the master's.
+        let gap = decks[0].beat_position().unwrap() * 2.0 - decks[1].beat_position().unwrap();
+        let bar_gap = ((gap + 2.0).rem_euclid(4.0) - 2.0).abs();
+        assert!(bar_gap < 0.02, "from place {place}: bar gap {bar_gap}");
+    }
+}
+
+#[test]
 fn without_a_master_deck_sync_keeps_to_the_beat_only() {
     let mut decks = [deck(120.0, 0.0)];
     let mut sync = Sync::default();
