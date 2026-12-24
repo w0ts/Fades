@@ -9,7 +9,7 @@
 //! | Off | nothing |
 //! | Play + Cue | channel fader down, headphone cue on that channel only, sync, play |
 //! | `AutoMix` | the same, the bass killed, then the transition on the next phrase |
-//! | Auto DJ | `AutoMix` on the planned bar; the next track is loaded as soon as a deck is free |
+//! | Auto DJ | `AutoMix` on the planned bar; the next track is loaded as soon as deck A or B is free |
 //!
 //! The transition itself: [`shape`] reads a track's structure, [`plan`]
 //! places and shapes the transition, [`transition`] runs it bar by bar.
@@ -75,7 +75,7 @@ impl Mode {
                 "Length and style from the section maps, or Preferences",
             ],
             Self::AutoDj => &[
-                "Loads the next track at once",
+                "Loads the next track at once, on deck A or B",
                 "Random top match, never played",
                 "Drop lands where the bass ends",
                 "Bass swap, then fade out",
@@ -143,6 +143,8 @@ pub const PLAY_DELAY_S: f64 = 0.6;
 /// The AUTO button shows a transition (and offers to cancel it) from this
 /// long before it starts.
 pub const SOON_S: f64 = 10.0;
+/// Auto DJ loads only the first two decks, A and B.
+pub const AUTO_DECKS: usize = 2;
 /// Auto DJ looks at the decks once a second.
 pub const TICK_S: f64 = 1.0;
 pub const FALLBACK_BPM: f64 = 120.0;
@@ -263,7 +265,8 @@ pub enum Tick {
 }
 
 /// Auto DJ's look at the decks: with exactly one on air, the first stopped
-/// deck gets the next track at once. A playing deck is never loaded.
+/// deck of A and B gets the next track at once. A playing deck is never
+/// loaded: one just mixed out of is waited for until it stops.
 pub fn tick(decks: &[DeckLook]) -> Tick {
     let on_air: Vec<usize> = (0..decks.len()).filter(|&d| decks[d].on_air()).collect();
     let [active] = on_air[..] else {
@@ -277,13 +280,13 @@ pub fn tick(decks: &[DeckLook]) -> Tick {
         return Tick::Wait(format!("deck {letter}: no track length known"));
     }
     let free = |d: &usize| decks[*d].usable && !decks[*d].playing;
-    match (0..decks.len()).find(free) {
+    match (0..decks.len().min(AUTO_DECKS)).find(free) {
         Some(to) => match decks[to].next {
             Next::Nothing => Tick::Load { from: active, to },
             Next::Loading => Tick::Wait("a deck is loading".into()),
             Next::Ready => Tick::Plan { from: active, to },
         },
-        None => Tick::Wait("no free deck to load".into()),
+        None => Tick::Wait("deck A or B is not free yet".into()),
     }
 }
 
@@ -486,6 +489,20 @@ mod tests {
         let mut prepared = idle();
         prepared.next = Next::Ready;
         assert_eq!(tick(&[playing(), prepared]), Tick::Plan { from: 0, to: 1 });
+    }
+
+    #[test]
+    fn auto_dj_goes_back_and_forth_between_a_and_b() {
+        // B has just taken over; A, faded out, has not stopped yet.
+        let mut fading = playing();
+        fading.fader = 0.0;
+        let ended = [fading, playing(), idle(), idle()];
+        assert!(matches!(tick(&ended), Tick::Wait(_)), "C is not taken");
+        let stopped = [idle(), playing(), idle(), idle()];
+        assert_eq!(tick(&stopped), Tick::Load { from: 1, to: 0 });
+        // Out of C or D, back to the pair.
+        let on_c = [idle(), idle(), playing(), idle()];
+        assert_eq!(tick(&on_c), Tick::Load { from: 2, to: 0 });
     }
 
     #[test]
