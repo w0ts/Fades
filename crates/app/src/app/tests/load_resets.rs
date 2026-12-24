@@ -214,3 +214,63 @@ fn an_unlatched_channel_keeps_its_eq_and_filter_with_a_controller() {
     h.app.load_from_library(0, id);
     assert!(!neutral_eq(&h) && !filter_centred(&h));
 }
+
+/// Turns stem `stem`'s FX knob of deck A on screen to `send`, as the row
+/// does.
+fn turn_send(h: &mut Harness, stem: usize, send: f32) {
+    let mut out = Vec::new();
+    h.app.decks[0].set_stem_send(stem, send, &mut out);
+    h.app.outbox.extend(out);
+}
+
+fn sends(h: &Harness) -> [f32; fades_engine::STEMS] {
+    h.app.decks[0].stem_controls.map(|c| c.fx_send)
+}
+
+fn send_from_a_controller(h: &mut Harness, stem: usize, send: f32) {
+    let state = h.app.engine_state();
+    let action = Action::Stem {
+        deck: 0,
+        stem,
+        part: fades_control::StemPart::FxAmount,
+    };
+    h.app.execute(action, Trigger::Set(send), &state);
+}
+
+#[test]
+fn a_load_keeps_the_stem_sends_set_on_screen_not_a_controller_s() {
+    let mut h = Harness::new("load-stem-sends");
+    let ids = h.tracks(&["A", "B"]);
+    assert_eq!(sends(&h), [1.0; 4], "never set: all to the FX");
+    turn_send(&mut h, 3, 0.25);
+    h.app.load_from_library(0, ids[0]);
+    assert_eq!(sends(&h), [1.0, 1.0, 1.0, 0.25]);
+    send_from_a_controller(&mut h, 0, 0.0);
+    assert_eq!(
+        sends(&h),
+        [0.0, 1.0, 1.0, 0.25],
+        "the controller's moves work"
+    );
+    h.app.load_from_library(0, ids[1]);
+    assert_eq!(sends(&h), [1.0, 1.0, 1.0, 0.25], "and are not remembered");
+}
+
+#[test]
+fn the_stem_sends_come_back_at_the_next_start_and_reach_the_engine() {
+    let mut h = Harness::new("stem-sends-kept");
+    turn_send(&mut h, 2, 0.5);
+    let state = h.app.engine_state();
+    h.app.settings.status = h.app.current_status(&state);
+    let text = h.app.settings.to_json().expect("saves");
+    let (settings, rejected) = crate::prefs::Settings::from_json(&text);
+    assert!(rejected.is_empty(), "{rejected:?}");
+    let mut again = Harness::new("stem-sends-kept-again");
+    again.app.settings = settings;
+    again.app.outbox.clear();
+    again.app.restore_status();
+    assert_eq!(sends(&again), [1.0, 1.0, 0.5, 1.0]);
+    assert!(again.app.outbox.iter().any(|c| matches!(
+        c,
+        Command::Stem(0, fades_engine::StemCommand::Controls(2, c)) if (c.fx_send - 0.5).abs() < 1e-6
+    )));
+}

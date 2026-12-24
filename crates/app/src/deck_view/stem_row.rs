@@ -611,10 +611,10 @@ impl DeckView {
             self.apply_stem(stem, StemPart::Filter, Trigger::Set(filter), out);
         }
         let mut send = c.fx_send;
-        let knob = lane_knob(&mut send, (0.0, lane), "FX").arc(ring_colour(c.fx_active()));
+        let knob = lane_knob(&mut send, (1.0, lane), "FX").arc(ring_colour(c.fx_active()));
         let knob = knob_in_place(ui, knob, (lane, tallest));
         if named(ui, knob, StemPart::FxAmount).changed() {
-            self.apply_stem(stem, StemPart::FxAmount, Trigger::Set(send), out);
+            self.set_stem_send(stem, send, out);
         }
     }
 

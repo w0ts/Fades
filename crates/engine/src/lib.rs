@@ -3535,6 +3535,47 @@ mod tests {
         assert!((last - (0.1 + 0.1 + 0.3)).abs() < 0.01, "{last}");
     }
 
+    /// What a deck playing its stems sounds like, with an effect of FX unit
+    /// 1 on its channel or without.
+    fn stems_through_an_effect(on: bool) -> Vec<f32> {
+        let (mut renderer, mut controller) = channel(RATE);
+        stem_deck(&mut controller);
+        for c in [
+            FxCommand::SetMode(0, FxMode::Single),
+            FxCommand::SetEffect {
+                unit: 0,
+                slot: 0,
+                effects: std::array::from_fn(|_| create_effect(EffectKind::Reverb, RATE)),
+            },
+            FxCommand::Assign {
+                channel: 0,
+                unit: 0,
+                on: true,
+            },
+            FxCommand::SetDryWet(0, 1.0),
+            FxCommand::SetOn(0, on),
+        ] {
+            controller.send(Command::Fx(c)).unwrap();
+        }
+        let mut out = vec![0.0; 4_800 * 2];
+        renderer.render(&mut out, 2, None);
+        assert!(controller.state().decks[0].stems);
+        out
+    }
+
+    #[test]
+    fn an_fx_unit_is_heard_on_a_deck_that_plays_its_stems() {
+        let (dry, wet) = (
+            stems_through_an_effect(false),
+            stems_through_an_effect(true),
+        );
+        let most = dry
+            .iter()
+            .zip(&wet)
+            .fold(0.0f32, |m, (d, w)| m.max((d - w).abs()));
+        assert!(most > 0.01, "the effect changes the sound: {most}");
+    }
+
     #[test]
     fn a_growing_deck_plays_the_mix_where_stems_are_missing() {
         let (mut renderer, mut controller) = channel(RATE);

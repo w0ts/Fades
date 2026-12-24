@@ -633,7 +633,10 @@ mod tests {
     #[test]
     fn the_filter_and_the_send_switch_with_their_knobs_from_a_controller() {
         let mut c = StemControls::default();
-        assert!(!c.filter_active() && !c.fx_active(), "at rest: both off");
+        assert!(
+            !c.filter_active() && c.fx_active(),
+            "at rest: only the send"
+        );
         assert!(apply(&mut c, StemPart::Filter, Trigger::Set(0.8)));
         assert!(c.filter_active(), "turned away: on");
         assert!(apply(&mut c, StemPart::Filter, Trigger::Set(0.5)));

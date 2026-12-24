@@ -30,7 +30,8 @@ pub struct MixerResets {
     pub eq: bool,
     /// The channel's filter / FX knob, back to its centre.
     pub filter: bool,
-    /// The deck's stem controls.
+    /// The deck's stem controls; each FX send goes back to where the User
+    /// last set it on screen (`DeckView::rest_stem_controls`).
     pub stems: bool,
 }
 

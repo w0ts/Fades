@@ -22,12 +22,19 @@ impl Default for StemControls {
             volume: 1.0,
             mute: false,
             filter: 0.5,
-            fx_send: 0.0,
+            // All of it, so the FX units work on a deck that plays its
+            // stems as on one that plays its track.
+            fx_send: 1.0,
         }
     }
 }
 
 impl StemControls {
+    /// Every stem's FX send at rest.
+    pub fn default_sends() -> [f32; STEMS] {
+        [Self::default().fx_send; STEMS]
+    }
+
     pub fn route_gains(&self) -> (f32, f32) {
         if self.mute {
             return (0.0, 0.0);
@@ -198,6 +205,8 @@ mod tests {
         assert!((i - 0.2).abs() < 1e-6 && (b - 0.6).abs() < 1e-6);
         let muted = StemControls { mute: true, ..fx };
         assert_eq!(muted.route_gains(), (0.0, 0.0));
+        let fresh = StemControls::default();
+        assert_eq!(fresh.route_gains(), (1.0, 0.0), "all through the effects");
     }
 
     #[test]

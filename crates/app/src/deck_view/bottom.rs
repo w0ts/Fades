@@ -169,9 +169,9 @@ impl DeckView {
             // A DVS deck has no CUP: the record plays the deck, and a CUP
             // held on it would fight the record.
             if self.dvs.is_none() {
-                let cup = ui.add(hold("CUP", self.cup_button.down(), p.cue));
+                let cup = ui.add(hold("CUP", self.held.cup.down(), p.cue));
                 crate::learn_mode::tag(ui, cup.rect, Action::Cup { deck });
-                if let Some(down) = self.cup_button.button(&cup) {
+                if let Some(down) = self.held.cup.button(&cup) {
                     out.push(self.deck(if down {
                         DeckCommand::CupDown
                     } else {
@@ -189,7 +189,7 @@ impl DeckView {
                 .add(hold("REV", state.reverse, p.lit))
                 .on_hover_text(tr("Reverse while held"));
             crate::learn_mode::tag(ui, rev.rect, Action::Reverse { deck });
-            if let Some(down) = self.rev_button.button(&rev) {
+            if let Some(down) = self.held.rev.button(&rev) {
                 out.push(self.deck(DeckCommand::Reverse(down)));
             }
             ui.add_space(GROUP_GAP * s);
@@ -230,14 +230,14 @@ impl DeckView {
         self.play_button(ui, state, vec2(PLAY_WIDTH * s, h), out);
         let deck = self.index;
         let cue = toolkit::Button::new("CUE")
-            .lit(self.cue_button.down())
+            .lit(self.held.cue.down())
             .color(p.cue)
             .size(vec2(HELD_WIDTH * s, h))
             .text_size(13.0)
             .sense(Sense::click_and_drag());
         let cue = ui.add(cue);
         crate::learn_mode::tag(ui, cue.rect, Action::Cue { deck });
-        if let Some(down) = self.cue_button.button(&cue) {
+        if let Some(down) = self.held.cue.button(&cue) {
             out.push(self.deck(if down {
                 DeckCommand::CueDown
             } else {

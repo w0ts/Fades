@@ -216,11 +216,11 @@ fn a_stem_strip_and_a_stem_master_start_over_when_told() {
             let (mut out, mut skip) = (vec![0.0; 2 * FRAMES], vec![0.0; 2 * FRAMES]);
             strip.process(&mut views, &mut out, &mut skip, (model, 0.5));
             if b == 10 {
-                assert!(!finite(&skip));
+                assert!(!finite(&out));
                 strip.reset();
             } else {
                 assert!(finite(&out) && finite(&skip), "{model:?} block {b}");
-                heard = peak(&skip);
+                heard = peak(&out);
             }
         }
         assert!(heard > 0.1);

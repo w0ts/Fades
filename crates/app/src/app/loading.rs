@@ -267,8 +267,7 @@ impl App {
         let resets = load_resets::reset_mixer_on_load(connected, stem_knobs);
         if resets.stems {
             // Sent with the stems when they reach the deck.
-            self.decks[deck].stem_controls =
-                [fades_engine::StemControls::default(); fades_engine::STEMS];
+            self.decks[deck].rest_stem_controls();
         }
         if resets.eq {
             self.mixer.reset_eq(deck, &mut self.outbox);

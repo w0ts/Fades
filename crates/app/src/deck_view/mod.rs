@@ -654,6 +654,14 @@ impl Hold {
     }
 }
 
+/// CUE, CUP and reverse, each held or not.
+#[derive(Default)]
+struct TransportHolds {
+    cue: Hold,
+    cup: Hold,
+    rev: Hold,
+}
+
 /// What a deck asks of the app, taken at its next frame.
 #[derive(Debug, Default)]
 pub struct Pending {
@@ -669,13 +677,17 @@ pub struct Pending {
 pub struct DeckView {
     pub index: usize,
     pub stem_controls: [fades_engine::StemControls; fades_engine::STEMS],
+    /// Each stem's FX send as the User last set it on screen: every load
+    /// and every start goes back to it. A controller's knob moves the send
+    /// (`stem_controls`) and leaves this alone.
+    pub(crate) stem_sends: [f32; fades_engine::STEMS],
     /// The stems' levels now, before their volumes.
     pub stem_peaks: [f32; fades_engine::STEMS],
     loading: Option<Loading>,
     loaded: Option<Loaded>,
     informer: DeckInformer,
-    cue_button: Hold,
-    cup_button: Hold,
+    /// The transport's buttons that act while held.
+    held: TransportHolds,
     tempo_fader: f32,
     /// Where the controller's tempo fader last was (0..1).
     hardware_fader: Option<f32>,
@@ -688,7 +700,6 @@ pub struct DeckView {
     tempo_lock: Option<TempoLock>,
     tempo_range: f32,
     key_notation: KeyNotation,
-    rev_button: Hold,
     bend: [Hold; 2],
     slice_buttons: [Hold; fades_engine::SLICES],
     events: Vec<DeckEvent>,
@@ -870,12 +881,12 @@ impl DeckView {
         Self {
             index,
             stem_controls: [fades_engine::StemControls::default(); fades_engine::STEMS],
+            stem_sends: fades_engine::StemControls::default_sends(),
             stem_peaks: [0.0; fades_engine::STEMS],
             loading: None,
             loaded: None,
             informer: DeckInformer::default(),
-            cue_button: Hold::default(),
-            cup_button: Hold::default(),
+            held: TransportHolds::default(),
             tempo_fader: 0.0,
             hardware_fader: None,
             fader_detached: false,
@@ -888,7 +899,6 @@ impl DeckView {
             stems_coming: false,
             stems_always: false,
             size: DeckSize::Full,
-            rev_button: Hold::default(),
             bend: [Hold::default(), Hold::default()],
             slice_buttons: std::array::from_fn(|_| Hold::default()),
             events: Vec::new(),
@@ -967,6 +977,23 @@ impl DeckView {
             tint: crate::deck_tint::Tint::Deck,
             automatic: crate::automatic_cues::Marks::default(),
         }
+    }
+
+    /// The stem controls back at rest, each FX send where the User left it.
+    pub(crate) fn rest_stem_controls(&mut self) {
+        self.stem_controls = self.stem_sends.map(|fx_send| fades_engine::StemControls {
+            fx_send,
+            ..fades_engine::StemControls::default()
+        });
+    }
+
+    /// The stem's FX knob turned on screen: its send, remembered.
+    pub(crate) fn set_stem_send(&mut self, stem: usize, send: f32, out: &mut Vec<Command>) {
+        if let Some(kept) = self.stem_sends.get_mut(stem) {
+            *kept = send;
+        }
+        let part = fades_control::StemPart::FxAmount;
+        self.apply_stem(stem, part, fades_control::Trigger::Set(send), out);
     }
 
     pub fn resend_stem_controls(&self, out: &mut Vec<Command>) {

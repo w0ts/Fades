@@ -1107,7 +1107,7 @@ impl SampleView {
                 changed = true;
             }
             let mut send = c.fx_send;
-            let knob = widgets::knob_compact(ui, &mut send, 0.0..=1.0, 0.0, "FX");
+            let knob = widgets::knob_compact(ui, &mut send, 0.0..=1.0, 1.0, "FX");
             if named(ui, knob, StemPart::FxAmount).changed() {
                 controls.fx_send = send;
                 changed = true;

@@ -2,7 +2,8 @@ use std::time::{Duration, Instant};
 
 use fades_control::{MoveMode, MoveSize};
 use fades_engine::{
-    Command, DECKS, DEFAULT_CLOCK_BPM, DeckCommand, EngineState, FX_UNITS, SyncCommand,
+    Command, DECKS, DEFAULT_CLOCK_BPM, DeckCommand, EngineState, FX_UNITS, STEMS, StemControls,
+    SyncCommand,
 };
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +29,8 @@ pub struct DeckStatus {
     pub live: bool,
     /// SYNC on: it comes back on at the next start.
     pub synced: bool,
+    /// Each stem's FX send as last set on screen.
+    pub stem_sends: [f32; STEMS],
 }
 
 impl Default for DeckStatus {
@@ -42,6 +45,7 @@ impl Default for DeckStatus {
             deck_kind: DeckKind::default(),
             live: false,
             synced: true,
+            stem_sends: StemControls::default_sends(),
         }
     }
 }
@@ -157,6 +161,9 @@ impl App {
             view.set_loop_beats(deck.loop_beats);
             view.set_move_mode(deck.move_mode);
             view.set_move_size(deck.move_size);
+            view.stem_sends = deck.stem_sends.map(|send| send.clamp(0.0, 1.0));
+            view.rest_stem_controls();
+            view.resend_stem_controls(&mut self.outbox);
             self.outbox.extend([
                 // Every deck starts with keylock on and synced, whatever it
                 // was when the app closed (the User, 2026-12-22).
@@ -207,6 +214,7 @@ impl App {
                 deck_kind: self.deck_kind(d),
                 live: self.decks[d].live,
                 synced: state.sync.synced[d],
+                stem_sends: self.decks[d].stem_sends,
             }),
             mixer: self.mixer.status(),
             clock_bpm: state.sync.clock_bpm,
