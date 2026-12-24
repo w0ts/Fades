@@ -430,7 +430,9 @@ fn the_box_s_strip_scrolls_evenly_while_its_sound_comes_in_uneven_blocks() {
     h.frame();
     h.app.feed_live_views();
     let hz = 60.0;
-    let start = Instant::now();
+    // Well after the frame above, which ran in real time: the box's clock
+    // starts over from its sound, as the track's does.
+    let start = Instant::now() + Duration::from_secs(1);
     let mut out = vec![0.0; 2 * 320];
     let mut rendered = 0usize;
     let (mut newest, mut drawn, mut track) = (Vec::new(), Vec::new(), Vec::new());
