@@ -316,6 +316,7 @@ impl Controller for S4Mk3 {
 
     fn audio(&self) -> Option<crate::profile::Audio> {
         self.layout.sound_card.map(|c| crate::profile::Audio {
+            decks: None,
             device: c.name.to_owned(),
             master: c.master,
             monitor: c.monitor,

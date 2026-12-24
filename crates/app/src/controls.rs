@@ -109,6 +109,8 @@ pub struct Controls {
     /// Lists, opens and closes them off the UI thread.
     port_work: ports::PortWork,
     audio_offer: Option<fades_control::profile::Audio>,
+    /// A known device that is set up only after a yes, by its input port.
+    setup_offer: Option<(String, fades_control::profile::Profile)>,
     dropouts: fades_control::feedback::DropoutWatch,
     seen_inputs: Vec<String>,
     profiles: Vec<fades_control::profile::Profile>,
@@ -194,6 +196,7 @@ impl Controls {
             system_ports: ports::SystemPorts::default(),
             port_work: ports::PortWork::default(),
             audio_offer: None,
+            setup_offer: None,
             dropouts: fades_control::feedback::DropoutWatch::default(),
             seen_inputs: Vec::new(),
             profiles: fades_control::profile::all(),
@@ -272,6 +275,7 @@ impl Controls {
             system_ports: ports::SystemPorts::default(),
             port_work: ports::PortWork::default(),
             audio_offer: None,
+            setup_offer: None,
             dropouts: fades_control::feedback::DropoutWatch::default(),
             seen_inputs: Vec::new(),
             profiles: fades_control::profile::all(),

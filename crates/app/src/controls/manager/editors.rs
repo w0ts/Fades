@@ -265,6 +265,7 @@ fn encoder_options(ui: &mut Ui, m: &mut Mapping) {
         Encoder::TwosComplement => "7Fh/01h",
         Encoder::Offset => "3Fh/41h",
         Encoder::Rotary => "Rotary",
+        Encoder::Sign => "7Fh/00h",
         Encoder::Absolute | Encoder::Button => "—",
     };
     ui.horizontal(|ui| {
@@ -274,7 +275,13 @@ fn encoder_options(ui: &mut Ui, m: &mut Mapping) {
             .options(
                 ui,
                 &mut m.encoder,
-                [Encoder::TwosComplement, Encoder::Offset, Encoder::Rotary].map(|e| (e, label(e))),
+                [
+                    Encoder::TwosComplement,
+                    Encoder::Offset,
+                    Encoder::Rotary,
+                    Encoder::Sign,
+                ]
+                .map(|e| (e, label(e))),
             )
             .on_hover_text(tr("How the encoder sends its turns"));
         ui.label(tr("Rotary Sensitivity"));

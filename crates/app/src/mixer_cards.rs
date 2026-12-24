@@ -197,14 +197,36 @@ pub fn apply_card(s: &mut Settings, card: &MixerCard) {
     };
 }
 
+/// The key of the system's default device among the kept setups.
+const SYSTEM_DEFAULT: &str = "";
+
+/// Back to the system's default device, with the setup it had: another
+/// device's own outputs say nothing about it.
+pub fn switch_to_default(s: &mut Settings) {
+    let Some(old) = s.device.take() else {
+        return;
+    };
+    let left = current(s);
+    s.inactive_devices.insert(old, left);
+    if let Some(kept) = s.inactive_devices.remove(SYSTEM_DEFAULT) {
+        restore(s, kept);
+    } else {
+        s.monitor = Monitor::Auto;
+        s.main_output = crate::prefs::MainOutput::Auto;
+        s.external_mixer.on = false;
+    }
+}
+
 pub fn switch_device(s: &mut Settings, device: &str, first_time: impl FnOnce(&mut Settings)) {
     if s.device.as_deref() == Some(device) {
         return;
     }
-    if let Some(old) = s.device.clone() {
-        let left = current(s);
-        s.inactive_devices.insert(old, left);
-    }
+    let old = s
+        .device
+        .clone()
+        .unwrap_or_else(|| SYSTEM_DEFAULT.to_owned());
+    let left = current(s);
+    s.inactive_devices.insert(old, left);
     s.device = Some(device.to_owned());
     match s.inactive_devices.remove(device) {
         Some(kept) => restore(s, kept),
@@ -239,6 +261,25 @@ pub fn first_time(device: &str) -> impl FnOnce(&mut Settings) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_system_default_gets_its_own_setup_back() {
+        let mut s = Settings {
+            sample_rate: Some(44_100),
+            ..Settings::default()
+        };
+        switch_device(&mut s, "Xone:43C", first_time("Xone:43C"));
+        assert!(s.external_mixer.on);
+        switch_to_default(&mut s);
+        assert_eq!((s.device.as_deref(), s.external_mixer.on), (None, false));
+        assert_eq!(s.sample_rate, Some(44_100));
+        assert_eq!(s.monitor, Settings::default().monitor);
+        switch_device(&mut s, "Xone:43C", first_time("Xone:43C"));
+        assert!(s.external_mixer.on, "and so does the mixer");
+        s.inactive_devices.clear();
+        switch_to_default(&mut s);
+        assert!(!s.external_mixer.on, "also without a kept one");
+    }
 
     #[test]
     fn a_known_mixer_gets_its_channels_and_the_rest_unassigned() {

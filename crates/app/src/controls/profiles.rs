@@ -51,8 +51,39 @@ impl Controls {
 
     pub(super) fn recognize(&mut self, inputs: &[String]) {
         for (input, profile) in unmapped_known(&self.profiles, inputs, |p| self.set.has_port(p)) {
-            self.add_profile(&profile, &input);
+            if profile.ask {
+                self.setup_offer = Some((input, profile));
+            } else {
+                self.add_profile(&profile, &input);
+            }
         }
+        if let Some((input, _)) = &self.setup_offer
+            && !self.input_ports().contains(input)
+        {
+            self.setup_offer = None;
+        }
+    }
+
+    /// The device waiting for a yes before it is set up.
+    pub fn setup_offer(&self) -> Option<&Profile> {
+        self.setup_offer.as_ref().map(|(_, profile)| profile)
+    }
+
+    /// A device waiting for its yes, without its ports.
+    #[cfg(test)]
+    pub fn wait_for_setup(&mut self, port: &str) {
+        self.setup_offer = fades_control::profile::for_port(port).map(|p| (port.to_owned(), p));
+    }
+
+    /// The answer to `setup_offer`: a yes maps the device and gives its
+    /// sound card.
+    pub fn answer_setup(&mut self, yes: bool) -> Option<Audio> {
+        let (input, profile) = self.setup_offer.take()?;
+        if !yes {
+            return None;
+        }
+        self.add_profile(&profile, &input);
+        self.take_audio_offer()
     }
 
     pub fn native_card_pending(&mut self) -> bool {
@@ -106,6 +137,35 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].0, "DDJ-FLX4");
         assert_eq!(unmapped_known(&all, &inputs, |p| p == "DDJ-FLX4").len(), 0);
+    }
+
+    #[test]
+    fn a_sampler_is_set_up_only_after_a_yes() {
+        let port = "SP-404MKII".to_owned();
+        let plug = |c: &mut Controls| {
+            c.take_ports(super::super::ports::SystemPorts {
+                inputs: vec![port.clone()],
+                outputs: vec![port.clone()],
+            });
+        };
+        let mut c = Controls::detached();
+        c.profiles = profile::all();
+        plug(&mut c);
+        assert_eq!(
+            c.setup_offer().map(Profile::name).as_deref(),
+            Some("Roland SP-404MKII")
+        );
+        assert!(!c.set.has_port(&port), "left alone until then");
+        assert!(c.answer_setup(false).is_none());
+        assert!(c.setup_offer().is_none() && !c.set.has_port(&port));
+        c.take_ports(super::super::ports::SystemPorts::default());
+        plug(&mut c);
+        let audio = c.answer_setup(true).unwrap();
+        assert_eq!(audio.device, "SP-404MKII-OUT");
+        assert!(c.set.has_port(&port));
+        assert!(c.set.port_messages[0].deck_text);
+        plug(&mut c);
+        assert!(c.setup_offer().is_none(), "never asked again");
     }
 
     #[test]

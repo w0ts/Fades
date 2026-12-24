@@ -1,3 +1,4 @@
+use fades_control::deck_text::{self, DeckText, Screen};
 use fades_control::feedback::Feedback;
 use fades_control::output::{self, OutMapping};
 use std::collections::HashMap;
@@ -14,6 +15,7 @@ pub(super) struct Led {
     sent: output::Sender,
     keep_alive: session::KeepAlive,
     opened: Instant,
+    text: Screen,
 }
 
 /// The modifiers output row `o` follows on `port`: its controller's.
@@ -49,6 +51,7 @@ impl Controls {
             sent: output::Sender::default(),
             keep_alive: session::KeepAlive::new(Instant::now()),
             opened: Instant::now(),
+            text: Screen::default(),
         });
         self.resend_leds();
     }
@@ -66,7 +69,7 @@ impl Controls {
             .filter_map(|o| output::message(&o.output, 0))
             .map(|c| c.to_vec())
             .collect();
-        let quit = (!m.quit.is_empty()).then(|| m.quit.clone());
+        let quit = m.quit.clone();
         for message in clear.into_iter().chain(quit) {
             if let Err(e) = led.port.send(&message) {
                 log::warn!("MIDI output {}: {e}", led.port.name);
@@ -148,6 +151,30 @@ impl Controls {
         }
     }
 
+    /// Whether a controller plugged in shows the decks' names and times.
+    pub fn wants_deck_text(&self) -> bool {
+        self.leds.iter().any(|l| {
+            self.port_messages(&l.port.name)
+                .is_some_and(|m| m.deck_text)
+        })
+    }
+
+    pub fn show_deck_text(&mut self, decks: &[DeckText; deck_text::DECKS]) {
+        let now = Instant::now();
+        for led in &mut self.leds {
+            let shows = |m: &session::PortMessages| m.port == led.port.name && m.deck_text;
+            if !self.set.port_messages.iter().any(shows) {
+                continue;
+            }
+            for message in led.text.update(decks, now) {
+                if let Err(e) = led.port.send(&message) {
+                    log::warn!("MIDI output {}: {e}", led.port.name);
+                    break;
+                }
+            }
+        }
+    }
+
     pub fn fired(&mut self, action: Action) {
         if output::pulses(action) {
             self.pulses.fire(action, Instant::now());
@@ -178,6 +205,7 @@ impl Controls {
     pub(super) fn resend_leds(&mut self) {
         for led in &mut self.leds {
             led.sent.reset();
+            led.text = Screen::default();
         }
     }
 

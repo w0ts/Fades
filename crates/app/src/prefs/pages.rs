@@ -79,7 +79,7 @@ pub fn device_combo(ui: &mut Ui, s: &mut Settings, devices: &[String]) -> bool {
             Some(name) => {
                 crate::mixer_cards::switch_device(s, &name, crate::mixer_cards::first_time(&name));
             }
-            None => s.device = None,
+            None => crate::mixer_cards::switch_to_default(s),
         }
         return true;
     }

@@ -420,6 +420,7 @@ impl Controls {
             ),
         });
         self.audio_offer.clone_from(&profile.audio);
+        self.setup_offer = None;
         self.select(Selected::Device(i));
         self.save();
     }

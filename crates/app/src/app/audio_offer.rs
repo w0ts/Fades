@@ -3,6 +3,7 @@ use fades_control::profile::Audio;
 
 use crate::mixer_cards::MixerCard;
 use eframe::egui::Context;
+use std::time::{Duration, Instant};
 
 use crate::i18n::tr;
 use crate::prefs::Monitor;
@@ -30,8 +31,7 @@ fn decide(device: &str, settings: &Settings, devices: &[String]) -> Decision {
 fn activate(settings: &mut Settings, offer: &Offer) {
     match offer {
         Offer::Controller(audio) => {
-            let audio = audio.clone();
-            crate::mixer_cards::switch_device(settings, &audio.device.clone(), move |s| {
+            crate::mixer_cards::switch_device(settings, &audio.device, |s| {
                 s.buffer_frames = audio.buffer_frames.or(s.buffer_frames);
                 s.monitor = Monitor::Channels(audio.monitor.0, audio.monitor.1);
                 s.external_mixer.on = false;
@@ -39,6 +39,16 @@ fn activate(settings: &mut Settings, offer: &Offer) {
                     s.input_routing = routing(&audio.inputs);
                 }
             });
+            // Also over what the device was left with: without its decks'
+            // outputs it cannot mix them.
+            if let Some(decks) = audio.decks {
+                settings.sample_rate = None;
+                settings.monitor = Monitor::None;
+                settings.external_mixer.on = true;
+                settings.external_mixer.decks = decks;
+                settings.external_mixer.preview = None;
+                settings.external_mixer.fx_return = None;
+            }
         }
         Offer::Mixer(card, device) => {
             crate::mixer_cards::switch_device(settings, device, |s| {
@@ -81,9 +91,13 @@ impl Offer {
 pub(crate) struct AudioOffer {
     asking: Option<Offer>,
     dont_ask: bool,
+    /// The same box in the question about setting a device up.
+    dont_ask_setup: bool,
+    /// Since when that question waits for the device's sound card.
+    setup_since: Option<Instant>,
     /// Lists the outputs off the UI thread, every `CARD_CHECK`.
     scan: Option<crate::device_scan::OutputScan>,
-    devices: Vec<String>,
+    pub(super) devices: Vec<String>,
     /// A controller's audio offer, waiting for the next listing of the
     /// outputs.
     waiting: Vec<Offer>,
@@ -104,7 +118,9 @@ fn new_mixer_cards(devices: &[String], before: &[String]) -> Vec<Offer> {
         .collect()
 }
 
-const CARD_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
+const CARD_CHECK: Duration = Duration::from_secs(2);
+/// How long a new device's sound card may take to show up.
+const CARD_WAIT: Duration = Duration::from_secs(10);
 
 impl App {
     pub(crate) fn offer_audio(&mut self, ctx: &Context) {
@@ -143,6 +159,7 @@ impl App {
                 self.consider(offer, &devices);
             }
         }
+        self.offer_setup(ctx);
         if self.audio_failure(ctx) {
             return;
         }
@@ -172,6 +189,62 @@ impl App {
             }
             self.audio_offer.asking = None;
             self.audio_offer.dont_ask = false;
+        }
+    }
+
+    /// A device that is more than a controller (a sampler) was plugged in:
+    /// asks whether Fades sets it up, controls and sound together. One
+    /// question at a time: it waits for the ones about the audio.
+    pub(super) fn offer_setup(&mut self, ctx: &Context) {
+        let busy = self.audio_offer.asking.is_some() || self.asking_device();
+        let Some(controls) = &mut self.controls else {
+            return;
+        };
+        let Some(profile) = controls.setup_offer() else {
+            self.audio_offer.setup_since = None;
+            return;
+        };
+        let name = profile.name();
+        let device = profile.audio.as_ref().map(|a| a.device.clone());
+        let device = device.unwrap_or_default();
+        if self.settings.audio_switch.get(&device) == Some(&false) {
+            controls.answer_setup(false);
+            return;
+        }
+        let offer = &mut self.audio_offer;
+        let since = *offer.setup_since.get_or_insert_with(Instant::now);
+        let sound = offer.devices.contains(&device);
+        if busy || (!sound && since.elapsed() < CARD_WAIT) {
+            return;
+        }
+        let answer = Popup::new("setup-offer", &name)
+            .cancel("Not Now")
+            .primary("Set Up")
+            .show(ctx, |ui| {
+                popup::lead(ui, "Use it with decks A and B?");
+                ui.add_space(Space::M);
+                popup::hint(
+                    ui,
+                    if sound {
+                        "Fades sets up its controls, its screen and the sound through its effects."
+                    } else {
+                        "Its sound card was not found: Fades sets up its controls and its screen."
+                    },
+                );
+                ui.add_space(Space::M);
+                crate::widgets::check(ui, &mut offer.dont_ask_setup, "Do not ask again.");
+            })
+            .answer;
+        let Some(answer) = answer else {
+            return;
+        };
+        let yes = answer == Answer::Primary;
+        if std::mem::take(&mut offer.dont_ask_setup) {
+            self.settings.audio_switch.insert(device, yes);
+        }
+        let audio = controls.answer_setup(yes);
+        if let Some(audio) = audio.filter(|_| sound) {
+            self.switch_audio_to(&Offer::Controller(audio));
         }
     }
 
@@ -281,6 +354,7 @@ mod tests {
             monitor: (2, 3),
             buffer_frames: Some(512),
             inputs: fades_control::profile::Inputs::NONE,
+            decks: None,
         }
     }
 
@@ -303,6 +377,33 @@ mod tests {
         assert_eq!(s.input_routing.decks[1], Some((4, 5)));
         assert_eq!(s.input_routing.decks[2], None);
         assert_eq!(s.input_routing.send, Some((6, 7)));
+    }
+
+    #[test]
+    fn a_device_that_mixes_the_decks_gets_one_on_each_output() {
+        let mut s = Settings::default();
+        let decks = [Some((0, 1)), Some((2, 3)), None, None];
+        let sampler = Audio {
+            device: "Sampler".into(),
+            decks: Some(decks),
+            ..flx4()
+        };
+        // Picked by hand before, as a plain output.
+        let plain = crate::mixer_cards::first_time("Sampler");
+        crate::mixer_cards::switch_device(&mut s, "Sampler", plain);
+        assert!(!s.external_mixer.on);
+        for left in [None, Some("Built-in")] {
+            if let Some(left) = left {
+                crate::mixer_cards::switch_device(&mut s, left, |s| s.external_mixer.on = false);
+            }
+            activate(&mut s, &Offer::Controller(sampler.clone()));
+            assert!(s.external_mixer.on);
+            assert_eq!(s.external_mixer.decks, decks);
+            assert_eq!(s.monitor, Monitor::None, "its cue is its own");
+            assert_eq!(s.sample_rate, None, "the device's own rate");
+        }
+        activate(&mut s, &Offer::Controller(flx4()));
+        assert!(!s.external_mixer.on, "back to the app's mixer");
     }
 
     #[test]

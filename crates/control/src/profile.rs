@@ -25,6 +25,10 @@ pub struct Profile {
     pub notes: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tested: bool,
+    /// A device with a life of its own (a sampler): it is set up as a
+    /// controller only once the user said yes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask: bool,
 }
 
 const TESTED_NATIVE: &[&str] = &[crate::kontrol::s4mk2::NAME];
@@ -42,6 +46,9 @@ pub struct Audio {
     pub buffer_frames: Option<u32>,
     #[serde(default, skip_serializing_if = "Inputs::is_empty")]
     pub inputs: Inputs,
+    /// A device that mixes the decks itself: the outputs each one plays on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decks: Option<[Option<(u16, u16)>; 4]>,
 }
 
 /// The device's own inputs: a stereo pair per deck and the return of an
@@ -105,6 +112,7 @@ const FILES: &[&str] = &[
     include_str!("../profiles/pioneer-dj/ddj-xp2.json"),
     include_str!("../profiles/reloop/buddy.json"),
     include_str!("../profiles/reloop/ready.json"),
+    include_str!("../profiles/roland/sp-404mkii.json"),
 ];
 
 pub fn all() -> Vec<Profile> {
@@ -304,6 +312,42 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(errors, Vec::<String>::new());
         assert_eq!(found, [flx4]);
+    }
+
+    #[test]
+    fn sp404_pads_play_two_decks() {
+        let press = |bytes: [u8; 3]| stock("SP-404MKII", &[bytes]).remove(0);
+        let is = |action| vec![(action, Trigger::Press)];
+        assert_eq!(press([0xB0, 0x14, 0x7F]), is(Action::PlayPause { deck: 0 }));
+        assert_eq!(press([0xB1, 0x14, 0x7F]), is(Action::PlayPause { deck: 1 }));
+        assert_eq!(press([0xB0, 0x14, 0x00]), Vec::new(), "let go");
+        assert_eq!(
+            press([0xBF, 0x0D, 0x7F]),
+            is(Action::LoadSelected { deck: 1 })
+        );
+        assert_eq!(
+            press([0xB5, 0x1F, 0x7F]),
+            is(Action::Hotcue { deck: 1, slot: 7 })
+        );
+        let backwards = Action::Reverse { deck: 0 };
+        assert_eq!(press([0xB0, 0x1C, 0x7F]), is(backwards));
+        assert_eq!(
+            press([0xB0, 0x1C, 0x00]),
+            [(backwards, Trigger::Release)],
+            "forwards again when let go"
+        );
+        for (value, step) in [(0x00, 1.0), (0x7F, -1.0)] {
+            assert_eq!(
+                press([0xBF, 0x0E, value]),
+                [(Action::BrowserUpDown, Trigger::Delta(step))]
+            );
+        }
+        let p = for_port("SP-404MKII").unwrap();
+        assert!(p.ask, "a sampler too: never taken over by itself");
+        assert_eq!(
+            p.audio.unwrap().decks,
+            Some([Some((0, 1)), Some((2, 3)), None, None])
+        );
     }
 
     #[test]
@@ -774,7 +818,7 @@ mod tests {
             );
         }
         let (rzx, _) = model("DDJ-RZX");
-        assert_eq!(rzx.port_messages[0].quit[9..11], [0x50, 0x00]);
+        assert_eq!(rzx.port_messages[0].quit[0][9..11], [0x50, 0x00]);
     }
 
     #[test]
@@ -851,30 +895,29 @@ mod tests {
         });
         for p in decks {
             let port = &p.ports[0];
-            let (channel, note) = p
+            let play = |action| action == Action::PlayPause { deck: 0 };
+            let button = p
                 .mappings
                 .iter()
-                .find_map(|m| match (m.action, &m.input) {
-                    (
-                        Action::PlayPause { deck: 0 },
-                        crate::Input::Midi {
-                            channel,
-                            kind: crate::MidiKind::Note,
-                            number,
-                        },
-                    ) if m.gate.conditions.iter().all(|c| c.value == 0) => {
-                        Some((*channel, *number))
-                    }
-                    _ => None,
+                .find(|m| {
+                    play(m.action)
+                        && m.input.midi_id().is_some()
+                        && m.gate.conditions.iter().all(|c| c.value == 0)
                 })
-                .unwrap_or((0, 0x0B));
-            let status = 0x90 | channel;
+                .unwrap_or_else(|| panic!("{port}: no play button"));
             let (set, mut src) = model(port);
+            let press = crate::output::message(&button.input, 0x7F).unwrap();
             assert_eq!(
-                send(&set, &mut src, &[status, note, 0x7F]),
+                send(&set, &mut src, &press),
                 [(Action::PlayPause { deck: 0 }, Trigger::Press)],
                 "{port}"
             );
+            let light = p
+                .outputs
+                .iter()
+                .find(|o| play(o.action) && o.output == button.input)
+                .unwrap_or_else(|| panic!("{port}: no play light"));
+            let lit = crate::output::message(&light.output, light.midi_range.1).unwrap();
             let mut f = crate::feedback::Feedback::default();
             f.decks[0].playing = true;
             let out = crate::output::Sender::default().update(
@@ -884,7 +927,7 @@ mod tests {
                 &[],
                 false,
             );
-            assert!(out.contains(&[status, note, 0x7F]), "{port}");
+            assert!(out.contains(&lit), "{port}");
         }
     }
 

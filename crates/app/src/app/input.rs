@@ -1098,6 +1098,11 @@ impl App {
                     hotcue_colours: std::array::from_fn(|d| self.decks[d].hotcue_colours()),
                 },
             );
+            if controls.wants_deck_text() {
+                controls.show_deck_text(&std::array::from_fn(|d| {
+                    deck_text(self.decks[d].loaded_names(), &state.decks[d])
+                }));
+            }
             if let Some(due) = controls.output_due() {
                 ctx.request_repaint_after(due);
             }
@@ -1291,6 +1296,20 @@ impl App {
                 screen::render_logo(&crate::theme::DARK, self.settings.screen_logo.as_deref());
             controls.send_screens(vec![logo; decks.len()]);
         }
+    }
+}
+
+/// What a controller's text screen shows of a deck.
+fn deck_text<'a>(
+    names: Option<(&'a str, &str, &std::path::Path)>,
+    s: &DeckState,
+) -> fades_control::deck_text::DeckText<'a> {
+    fades_control::deck_text::DeckText {
+        name: names.map_or("", |(title, ..)| title),
+        bpm: s.effective_bpm().unwrap_or(0.0),
+        tempo: s.tempo,
+        left_s: s.duration_s - s.position_s,
+        playing: s.playing,
     }
 }
 

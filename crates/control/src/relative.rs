@@ -15,6 +15,8 @@ pub enum Encoder {
     Absolute,
     Button,
     Rotary,
+    /// One value for each way round: 0 one step on, anything else one back.
+    Sign,
 }
 
 impl Encoder {
@@ -40,6 +42,13 @@ impl Encoder {
                 d
             }
             Self::Button => f32::from(u8::from(v > 0.0)),
+            Self::Sign => {
+                if v == 0.0 {
+                    1.0
+                } else {
+                    -1.0
+                }
+            }
             Self::Rotary => match v {
                 1.0..=30.0 => v,
                 34.0..=63.0 | 65.0..=94.0 => v - half,

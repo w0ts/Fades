@@ -394,3 +394,62 @@ fn esc_in_learn_mode_leaves_it_and_preferences_stay() {
     );
     assert!(h.app.prefs.open, "and nothing else");
 }
+
+/// A sampler that can play as a controller was plugged in.
+fn sampler_plugged(name: &str) -> Harness {
+    let mut h = Harness::new(name);
+    let mut controls = crate::controls::Controls::detached();
+    controls.wait_for_setup("SP-404MKII");
+    h.app.controls = Some(controls);
+    h
+}
+
+/// One pass with the question about it alone, after `key`.
+fn asked(h: &mut Harness, key: Option<egui::Key>) {
+    let mut input = egui::RawInput::default();
+    input.events.extend(key.map(|key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }));
+    let ctx = h.ctx.clone();
+    let output = ctx.run_ui(input, |ui| h.app.offer_setup(ui.ctx()));
+    h.keep_textures(output.textures_delta);
+}
+
+fn waits(h: &Harness) -> bool {
+    let controls = h.app.controls.as_ref().unwrap();
+    controls.setup_offer().is_some()
+}
+
+#[test]
+fn a_sampler_is_set_up_with_its_sound_after_a_yes() {
+    let mut h = sampler_plugged("sampler-yes");
+    asked(&mut h, None);
+    asked(&mut h, Some(egui::Key::Enter));
+    assert!(waits(&h), "not asked before its sound card is there");
+    h.app.audio_offer.devices = vec!["SP-404MKII-OUT".to_owned()];
+    asked(&mut h, None);
+    assert!(waits(&h), "nothing happens by itself");
+    asked(&mut h, Some(egui::Key::Enter));
+    assert!(!waits(&h));
+    let s = &h.app.settings;
+    assert_eq!(s.device.as_deref(), Some("SP-404MKII-OUT"));
+    assert!(s.external_mixer.on);
+    assert_eq!(s.external_mixer.decks[..2], [Some((0, 1)), Some((2, 3))]);
+    assert!(h.app.controls.as_ref().unwrap().set.has_port("SP-404MKII"));
+}
+
+#[test]
+fn a_sampler_stays_a_sampler_after_a_no() {
+    let mut h = sampler_plugged("sampler-no");
+    h.app.audio_offer.devices = vec!["SP-404MKII-OUT".to_owned()];
+    let before = h.app.settings.device.clone();
+    asked(&mut h, None);
+    asked(&mut h, Some(egui::Key::Escape));
+    assert!(!waits(&h));
+    assert_eq!(h.app.settings.device, before);
+    assert!(!h.app.controls.as_ref().unwrap().set.has_port("SP-404MKII"));
+}

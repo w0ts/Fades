@@ -20,8 +20,17 @@ pub struct PortMessages {
     pub dump: Vec<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keep_alive: Vec<u8>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub quit: Vec<u8>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "one_or_more",
+        serialize_with = "one_or_list"
+    )]
+    pub quit: Vec<Vec<u8>>,
+    /// The controller's screen takes each deck's name, tempo and time
+    /// (`deck_text`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deck_text: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clear_leds: bool,
 }
@@ -38,6 +47,14 @@ fn one_or_more<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Vec<u8>>, D
         Messages::One(m) => vec![m],
         Messages::More(list) => list,
     })
+}
+
+/// A single message is written on its own: earlier versions read only that.
+fn one_or_list<S: serde::Serializer>(messages: &[Vec<u8>], s: S) -> Result<S::Ok, S::Error> {
+    match messages {
+        [one] => one.serialize(s),
+        list => list.serialize(s),
+    }
 }
 
 impl PortMessages {
@@ -100,6 +117,23 @@ mod tests {
             Vec::<Vec<u8>>::new()
         );
         assert_eq!(read(r#"{"port": ""}"#), Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn quit_reads_one_message_or_a_list() {
+        let read = |json| serde_json::from_str::<PortMessages>(json).unwrap().quit;
+        assert_eq!(read(r#"{"port": "", "quit": [240, 247]}"#), [[240, 247]]);
+        assert_eq!(
+            read(r#"{"port": "", "quit": [[240, 2, 247], [240, 18, 247]]}"#),
+            [[240, 2, 247], [240, 18, 247]]
+        );
+        for json in [
+            r#"{"port":"","quit":[240,247]}"#,
+            r#"{"port":"","quit":[[240,2,247],[240,18,247]]}"#,
+        ] {
+            let messages: PortMessages = serde_json::from_str(json).unwrap();
+            assert_eq!(serde_json::to_string(&messages).unwrap(), json);
+        }
     }
 
     #[test]

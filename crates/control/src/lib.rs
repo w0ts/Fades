@@ -1,6 +1,7 @@
 pub mod bulk_port;
 pub mod calibration;
 pub mod controller;
+pub mod deck_text;
 pub mod device;
 pub mod display;
 pub mod feedback;
