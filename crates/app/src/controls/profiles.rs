@@ -46,6 +46,9 @@ impl Controls {
         self.ask_ports();
         self.message = Some(format!("Added {}", profile.name()));
         self.audio_offer.clone_from(&profile.audio);
+        // Its table now, not when the manager opens: the next version
+        // brings a stock table up to date, not rows without one.
+        self.sync_tables();
         self.save();
     }
 
@@ -166,6 +169,10 @@ mod tests {
         assert!(c.set.port_messages[0].deck_text);
         plug(&mut c);
         assert!(c.setup_offer().is_none(), "never asked again");
+        let rows = c.set.mappings.len();
+        c.set.mappings.retain(|m| m.port.as_ref() != Some(&port));
+        c.refresh_stock_tables();
+        assert_eq!(c.set.mappings.len(), rows, "kept up to date afterwards");
     }
 
     #[test]
