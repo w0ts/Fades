@@ -4,7 +4,7 @@
   "ports": [
     "SP-404MKII"
   ],
-  "notes": "Decks A and B play through the sampler's own effects (BUS 1 and BUS 2), and it mixes them: the volumes, the crossfader, the headphone cue and its balance are its own, and its effects page (MARK) too. PATTERN EDIT: hot cues, SHIFT deletes one. PATTERN SELECT: the stems, one a row in its own colour, and beside it its FX level, 0 or 100 %. LOOP (four pads a deck): loop in, loop out or on/off, half, double. SUB PAD: loops of 1, 2, 4 and 8 beats, half, double, and the loop moved back and forth. HOLD plays its own samples. SHIFT + bend pads jump 4 beats. Not mapped yet: ROLL.",
+  "notes": "Decks A and B play through the sampler's own effects (BUS 1 and BUS 2), and it mixes them: the volumes, the crossfader, the headphone cue and its balance are its own, and its effects page (MARK) too. PATTERN EDIT: hot cues, SHIFT deletes one. PATTERN SELECT: the stems, one a row in its own colour. LOOP (four pads a deck): loop in, loop out or on/off, half, double. SUB PAD: loops of 1, 2, 4 and 8 beats, half, double, and the loop moved back and forth. HOLD plays its own samples. SHIFT + bend pads jump 4 beats. Not mapped yet: ROLL.",
   "ask": true,
   "messages": {
     "port": "",
