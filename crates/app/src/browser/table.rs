@@ -225,7 +225,7 @@ impl Browser {
         let previewed = self.preview.track();
         let preview_at = {
             let s = &self.preview_state;
-            (s.duration_s > 0.0).then(|| (s.position_s / s.duration_s) as f32)
+            (s.duration_s > 0.0).then_some((s.position_s / s.duration_s) as f32)
         };
         let t = theme::get(ui.ctx());
         let header = |ui: &mut Ui, this: &mut Self, column: BrowserColumn| {

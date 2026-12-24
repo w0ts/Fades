@@ -231,7 +231,7 @@ mod tests {
                     stem_model: choice,
                     ..LimitChoices::default()
                 };
-                let limits_tested = model.and_then(&tested);
+                let limits_tested = model.and_then(tested);
                 let e = Effective::of(&limits, limits_tested.as_ref());
                 let used = quality_by(e, on_a_phone(memory));
                 assert_eq!(

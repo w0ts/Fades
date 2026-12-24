@@ -76,7 +76,7 @@ impl SyncStats {
 
     pub fn tempo(&self) -> Option<f64> {
         let mean = self.mean();
-        (mean > 0.0).then(|| 60e6 / (TICKS_PER_BEAT * mean))
+        (mean > 0.0).then_some(60e6 / (TICKS_PER_BEAT * mean))
     }
 
     fn sigma(&self) -> f64 {

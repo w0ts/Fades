@@ -108,7 +108,7 @@ impl Bars {
     /// 0, s.
     pub fn intercept(&self, period: f64) -> Option<f64> {
         let s = self.prefix[self.each.len()];
-        (s.n > 0.0).then(|| (s.y - period * s.x) / s.n)
+        (s.n > 0.0).then_some((s.y - period * s.x) / s.n)
     }
 
     /// How far the mean beat of the worst [`JUDGED_BARS`] bars in a row

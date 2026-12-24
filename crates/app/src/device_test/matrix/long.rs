@@ -139,7 +139,7 @@ fn mean_max(xs: impl Iterator<Item = f32>) -> Option<(f32, f32)> {
     let (n, sum, max) = xs.fold((0u32, 0.0f32, f32::MIN), |(n, s, m), x| {
         (n + 1, s + x, m.max(x))
     });
-    (n > 0).then(|| (sum / n as f32, max))
+    (n > 0).then_some((sum / n as f32, max))
 }
 
 fn secs(mean_max: Option<(f32, f32)>) -> String {

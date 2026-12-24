@@ -280,7 +280,7 @@ fn consensus(votes: &[(f64, f32)]) -> Option<f64> {
     let (sum, weight) = cluster(centre).fold((0.0, 0.0), |(s, w), &(bpm, wt)| {
         (s + bpm * f64::from(wt), w + f64::from(wt))
     });
-    (weight > 0.0).then(|| sum / weight)
+    (weight > 0.0).then_some(sum / weight)
 }
 
 fn refine_tempo(novelty: &[f32], coarse: f64) -> f64 {

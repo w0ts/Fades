@@ -475,7 +475,7 @@ impl Dn2Deck {
         }
         self.next_beat = time
             .playing
-            .then(|| time.beats + frames as f64 * time.bpm / 60.0 / self.rate);
+            .then_some(time.beats + frames as f64 * time.bpm / 60.0 / self.rate);
     }
 
     /// A run that changed while the box ran one (it stops and starts its

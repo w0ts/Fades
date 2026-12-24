@@ -41,7 +41,7 @@ pub fn estimate(row: &TrackRow) -> Option<f64> {
         .iter()
         .filter_map(|(w, v)| v.map(|v| (w, w * v)))
         .fold((0.0, 0.0), |(tw, ts), (w, v)| (tw + w, ts + v));
-    (weight > 0.0).then(|| MIN + (MAX - MIN) * sum / weight)
+    (weight > 0.0).then_some(MIN + (MAX - MIN) * sum / weight)
 }
 
 /// An energy written by the user in a comment, such as "Energy 7".

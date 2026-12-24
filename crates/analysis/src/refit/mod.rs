@@ -313,7 +313,7 @@ fn period_through(beats: &[Tracked], pin: usize, range: std::ops::Range<usize>) 
         den += m * m;
         heard += 1;
     }
-    (heard >= OWN_TEMPO_BEATS && den > 0.0).then(|| num / den)
+    (heard >= OWN_TEMPO_BEATS && den > 0.0).then_some(num / den)
 }
 
 /// Least-squares line through the heard beats: (time of beat 0 of the run,

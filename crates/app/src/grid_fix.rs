@@ -27,7 +27,7 @@ pub const SAMPLE_SECONDS: f64 = 1.0;
 
 /// A phase in beats as seconds at `bpm`; `None` without a tempo.
 pub fn phase_to_s(phase: f64, bpm: f64) -> Option<f64> {
-    (bpm > 0.0).then(|| phase * 60.0 / bpm)
+    (bpm > 0.0).then_some(phase * 60.0 / bpm)
 }
 
 /// The map moved by `phase` beats at `bpm`: one tempo moves its anchor

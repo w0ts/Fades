@@ -44,7 +44,7 @@ pub fn on_gpu() -> bool {
 /// window that took `window_ns` and advances the audio by `hop_ns` runs
 /// (`None` when either is zero).
 fn speed_of(window_ns: u64, hop_ns: u64) -> Option<f32> {
-    (window_ns > 0 && hop_ns > 0).then(|| (hop_ns as f64 / window_ns as f64) as f32)
+    (window_ns > 0 && hop_ns > 0).then_some((hop_ns as f64 / window_ns as f64) as f32)
 }
 
 /// Whether a report made at `at_ms` still counts at `now_ms` (0: never).

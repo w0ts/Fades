@@ -60,7 +60,8 @@ impl Margin {
     /// window or when no deck needs windows.
     pub fn load(self) -> Option<f64> {
         let per_window = self.per_window_s?;
-        (self.demand > 0.0 && self.stride_s > 0.0).then(|| per_window * self.demand / self.stride_s)
+        (self.demand > 0.0 && self.stride_s > 0.0)
+            .then_some(per_window * self.demand / self.stride_s)
     }
 }
 

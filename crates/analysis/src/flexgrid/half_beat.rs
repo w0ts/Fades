@@ -92,7 +92,7 @@ pub fn kick_on_beat(grid: &TempoMap, mono: &[f32]) -> Option<f64> {
         on += rise(grid.time_of(beat as f64));
         half += rise(grid.time_of(beat as f64 + 0.5));
     }
-    (on + half > 1.0).then(|| on / (on + half))
+    (on + half > 1.0).then_some(on / (on + half))
 }
 
 /// `mono` below [`KICK_BELOW_HZ`] (two one-pole filters in a row).
