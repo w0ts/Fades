@@ -461,9 +461,9 @@ pub struct Settings {
     pub browser_columns: ColumnLayout,
     /// The browser's left pane width, dragged on its edge.
     pub browser_left_width: f32,
-    /// How tall the waveforms above the decks are, to their usual height:
-    /// dragged on their bottom edge.
-    pub strip_scale: f32,
+    /// How tall each row's waveforms above the decks are (A/B, C/D), to
+    /// their usual height: dragged on their bottom edge.
+    pub strip_scales: [f32; crate::app::STRIP_ROWS],
     /// The left pane is folded away (a touch device's library).
     pub browser_sources_hidden: bool,
     /// The cards and rules of "Next".
@@ -695,7 +695,7 @@ impl Default for Settings {
             loaded_layout: None,
             browser_columns: ColumnLayout::default(),
             browser_left_width: crate::browser::LEFT_PANE_WIDTH,
-            strip_scale: 1.0,
+            strip_scales: [1.0; crate::app::STRIP_ROWS],
             browser_sources_hidden: false,
             matching: crate::matching::MatchSettings::default(),
             snap: true,

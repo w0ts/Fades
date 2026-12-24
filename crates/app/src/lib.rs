@@ -475,7 +475,7 @@ struct App {
     /// The height the decks' block may take and leave the browser its
     /// least, this frame.
     decks_room: f32,
-    /// The strips' edge while the User drags it (`strip_size`).
+    /// A row's strips' edge while the User drags it (`strip_size`).
     strip_drag: Option<app::StripDrag>,
     /// Where the browser started (tests).
     browser_top: f32,

@@ -1329,7 +1329,7 @@ impl App {
         if let Some(last) = plan.rows.last() {
             let left = ui.cursor().left();
             let across = egui::Rangef::new(left, left + row_width);
-            self.strip_edge(ui, self.decks_top + last.top, across);
+            self.strip_edges(ui, self.decks_top + last.top, across);
         }
         for (action, trigger) in actions {
             self.execute(action, trigger, state);

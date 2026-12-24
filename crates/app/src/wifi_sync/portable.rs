@@ -227,7 +227,7 @@ pub(crate) const NEVER: &[&str] = &[
     "auto_save_layouts",
     "loaded_layout",
     "browser_left_width",
-    "strip_scale",
+    "strip_scales",
     "browser_sources_hidden",
     "collections",
     "folder_scans",

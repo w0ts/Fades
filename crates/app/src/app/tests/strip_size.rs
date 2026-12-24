@@ -1,5 +1,5 @@
 //! The waveforms above the decks are dragged taller and shorter on the
-//! bottom edge of the lowest one (`app::strip_size`).
+//! bottom edge of each row's lowest one (`app::strip_size`).
 
 use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2};
 
@@ -30,6 +30,10 @@ fn button(pos: Pos2, pressed: bool) -> Event {
 /// Presses the edge, drags it by `by` in two moves and lets go.
 fn drag_edge(h: &mut Harness, by: f32) {
     let from = edge(h);
+    drag_from(h, from, by);
+}
+
+fn drag_from(h: &mut Harness, from: Pos2, by: f32) {
     let to = |share: f32| pos2(from.x, from.y + by * share);
     frame_with(h, vec![Event::PointerMoved(from)]);
     frame_with(h, vec![button(from, true)]);
@@ -52,6 +56,12 @@ fn edge(h: &Harness) -> Pos2 {
     let row = h.app.drawn_rows.last().expect("rows drawn");
     let card = row.mixer.expect("a mixer").card;
     pos2(h.screen.x * 0.7, card.top() - 2.0)
+}
+
+/// On the edge between A and B's strips and C and D's.
+fn middle_edge(h: &Harness) -> Pos2 {
+    let strip = h.app.decks[1].strip_rect().expect("B's strip");
+    pos2(h.screen.x * 0.7, strip.bottom() - 2.0)
 }
 
 fn with_strips(name: &str, count: usize, rows: [WaveAbove; 2]) -> Harness {
@@ -91,14 +101,68 @@ fn two_decks_grow_together_and_the_library_gives_the_room() {
 }
 
 #[test]
-fn four_decks_grow_together_from_the_edge_over_c_and_d() {
-    let mut h = with_strips("strip-size-four", 4, [Big, Big]);
-    let (cards, y) = (card_heights(&h), edge(&h).y);
+fn with_four_decks_each_row_has_its_own_edge() {
+    for interleaved in [false, true] {
+        let mut h = with_strips("strip-size-four", 4, [Big, Big]);
+        for deck in &mut h.app.decks {
+            deck.set_parts(deck.parts().with_paired_lanes(interleaved));
+        }
+        settle(&mut h);
+        let (cards, low, middle) = (card_heights(&h), edge(&h).y, middle_edge(&h));
+        drag_from(&mut h, middle, 40.0);
+        assert_eq!(
+            heights(&h),
+            [Some(111.0), Some(111.0), Some(91.0), Some(91.0)],
+            "the line between B and C is A and B's"
+        );
+        assert!((middle_edge(&h).y - middle.y - 40.0).abs() < 0.5);
+        assert!((edge(&h).y - low - 40.0).abs() < 0.5, "C and D move down");
+        drag_edge(&mut h, -20.0);
+        assert_eq!(
+            heights(&h),
+            [Some(111.0), Some(111.0), Some(81.0), Some(81.0)],
+            "the line over C and D's decks is theirs"
+        );
+        assert_eq!(card_heights(&h), cards, "the decks keep their size");
+        check_rows(&h, "each row its own height");
+    }
+}
+
+#[test]
+fn a_row_without_strips_leaves_one_edge_for_the_other() {
+    let mut h = with_strips("strip-size-one-row", 4, [Big, Off]);
     drag_edge(&mut h, 40.0);
-    assert_eq!(heights(&h), [Some(101.0); 4]);
-    assert!((edge(&h).y - y - 40.0).abs() < 0.5, "the edge follows");
-    assert_eq!(card_heights(&h), cards);
-    check_rows(&h, "four taller strips");
+    assert_eq!(heights(&h), [Some(111.0), Some(111.0), None, None]);
+    let mut h = with_strips("strip-size-other-row", 4, [Off, Big]);
+    drag_edge(&mut h, 40.0);
+    assert_eq!(heights(&h), [None, None, Some(111.0), Some(111.0)]);
+}
+
+#[test]
+fn without_room_the_row_dragged_stops_and_the_other_stays_as_it_shows() {
+    let mut h = with_strips("strip-size-rows-room", 4, [Big, Big]);
+    drag_edge(&mut h, 2000.0);
+    let tall = heights(&h)[2].expect("C's strip");
+    assert!(tall > 91.0);
+    // No room left: A and B's cannot grow, C and D's stay.
+    let middle = middle_edge(&h);
+    drag_from(&mut h, middle, 100.0);
+    assert_eq!(
+        heights(&h),
+        [Some(91.0), Some(91.0), Some(tall), Some(tall)]
+    );
+    // A shorter window takes from C and D's; a drag of A and B's then
+    // starts from what shows, and nothing jumps.
+    h.screen.y -= 40.0;
+    settle(&mut h);
+    let less = heights(&h)[2].expect("C's strip");
+    assert!(less < tall);
+    let middle = middle_edge(&h);
+    drag_from(&mut h, middle, -20.0);
+    assert_eq!(
+        heights(&h),
+        [Some(81.0), Some(81.0), Some(less), Some(less)]
+    );
 }
 
 #[test]
@@ -130,7 +194,7 @@ fn the_drag_stops_where_the_library_would_get_too_small() {
     drag_edge(&mut h, -20.0);
     assert_eq!(heights(&h)[0], Some(tall - 10.0));
     // A shorter window takes from the strips, a taller one gives it back.
-    let kept = h.app.settings.strip_scale;
+    let kept = h.app.settings.strip_scales;
     h.screen.y -= 60.0;
     settle(&mut h);
     assert!(heights(&h)[0].expect("a strip") < tall - 10.0);
@@ -138,22 +202,23 @@ fn the_drag_stops_where_the_library_would_get_too_small() {
     h.screen.y += 60.0;
     settle(&mut h);
     assert_eq!(heights(&h)[0], Some(tall - 10.0));
-    assert!((h.app.settings.strip_scale - kept).abs() < f32::EPSILON);
+    assert_eq!(h.app.settings.strip_scales, kept);
 }
 
 #[test]
 fn a_double_click_goes_back_and_the_height_is_saved() {
     let mut h = with_strips("strip-size-double", 4, [Big, Small]);
-    drag_edge(&mut h, 126.0);
+    drag_edge(&mut h, 34.0);
+    let middle = middle_edge(&h);
+    drag_from(&mut h, middle, 40.0);
     assert_eq!(
         heights(&h),
-        [Some(136.0), Some(136.0), Some(52.0), Some(52.0)],
-        "both sizes by the same share"
+        [Some(111.0), Some(111.0), Some(52.0), Some(52.0)]
     );
     let text = serde_json::to_string(&h.app.settings).unwrap();
     let (back, rejected) = crate::prefs::Settings::from_json(&text);
     assert_eq!(rejected, Vec::<String>::new());
-    assert!((back.strip_scale - 1.5).abs() < 0.001);
+    assert_eq!(back.strip_scales, h.app.settings.strip_scales);
     let at = edge(&h);
     frame_with(&mut h, vec![Event::PointerMoved(at)]);
     for pressed in [true, false, true, false] {
@@ -162,7 +227,8 @@ fn a_double_click_goes_back_and_the_height_is_saved() {
     settle(&mut h);
     assert_eq!(
         heights(&h),
-        [Some(91.0), Some(91.0), Some(35.0), Some(35.0)]
+        [Some(111.0), Some(111.0), Some(35.0), Some(35.0)],
+        "only the row double-clicked"
     );
 }
 
@@ -170,5 +236,5 @@ fn a_double_click_goes_back_and_the_height_is_saved() {
 fn without_strips_there_is_no_edge_to_drag() {
     let mut h = with_strips("strip-size-none", 2, [Off, Off]);
     drag_edge(&mut h, 60.0);
-    assert!((h.app.settings.strip_scale - 1.0).abs() < f32::EPSILON);
+    assert_eq!(h.app.settings.strip_scales, [1.0; 2]);
 }

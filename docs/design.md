@@ -722,14 +722,16 @@ shrinks both rows' buttons and gaps together; the edge stays shared.
 
 ## The height of the waveforms above the decks
 
-The bottom edge of the waveforms above the decks (the lowest one, where the
-decks under it start) is dragged to make them taller or shorter, all by the
-same share of their usual height (`app::strip_size`). It lights up in the
-accent colour under the pointer, like the edge of the library's left pane;
-a double-click goes back to the usual height. The decks keep their size: the
-library gives the room, down to its least height. The big strip never gets
-too short for its stem controls, the small one never shorter than usual. In
-a window too short for the height kept, the strips take what there is.
+Each row of decks (A/B, C/D) has its own height for its waveforms above the
+decks: the bottom edge of the row's lowest one is dragged
+(`app::strip_size`). With four decks the line between B and C resizes A and
+B's, the line over the lower decks C and D's. The edge lights up in the
+accent colour under the pointer, like the edge of the library's left pane; a
+double-click goes back to the row's usual height. The decks and the other
+row's waveforms keep their size: the library gives the room, down to its
+least height. The big strip never gets too short for its stem controls, the
+small one never shorter than usual. In a window too short for the heights
+kept, the strips take what there is, C and D's giving way first.
 
 ## Fingers on a waveform
 
