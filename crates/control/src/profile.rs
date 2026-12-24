@@ -347,10 +347,21 @@ mod tests {
         }
         assert_eq!(
             press([0xBF, 0x1C, 0x7F]),
-            is(Action::LoopSize {
+            is(Action::SlipRoll {
                 deck: 1,
-                beats: 8.0
+                beats: 2.0
             })
+        );
+        assert_eq!(
+            press([0xBF, 0x15, 0x00]),
+            [(
+                Action::SlipRoll {
+                    deck: 0,
+                    beats: 0.25
+                },
+                Trigger::Release
+            )],
+            "a roll ends when let go"
         );
         assert_eq!(
             press([0xBF, 0x1D, 0x7F]),

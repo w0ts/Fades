@@ -1058,7 +1058,13 @@ mod tests {
         assert!(!fades_control::profile::native_tested(
             fades_control::kontrol::s3::NAME
         ));
-        assert!(fades_control::profile::all().iter().all(|p| !p.tested));
+        let profiles = fades_control::profile::all();
+        let tried: Vec<&str> = profiles
+            .iter()
+            .filter(|p| p.tested)
+            .map(|p| p.model.as_str())
+            .collect();
+        assert_eq!(tried, ["SP-404MKII"]);
     }
 
     #[test]
