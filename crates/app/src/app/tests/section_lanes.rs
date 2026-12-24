@@ -26,7 +26,7 @@ fn cue(kind: i32, name: &str, start_s: f64) -> CuePoint {
 }
 
 /// Where a frame paints `text`.
-fn painted(h: &mut Harness, text: &str) -> Vec<Rect> {
+pub(super) fn painted(h: &mut Harness, text: &str) -> Vec<Rect> {
     texts(&frame_with(h, Vec::new()))
         .into_iter()
         .filter(|(t, _)| t == text)

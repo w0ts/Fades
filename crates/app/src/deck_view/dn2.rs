@@ -34,6 +34,19 @@ pub(super) fn split_room(left: f32, controls: f32, gap: f32, groups: bool) -> (f
     }
 }
 
+/// "Not connected" in the middle of the box's panel `place`, readable over
+/// its greyed lines.
+fn not_connected(ui: &Ui, place: Rect) {
+    let t = crate::theme::get(ui.ctx());
+    // Not faded with the panel's greyed controls.
+    let painter = ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(place);
+    let font = egui::FontId::proportional(crate::toolkit::Type::TITLE);
+    let text = painter.layout_no_wrap(tr("Not connected").to_owned(), font, t.well_ink);
+    let at = Rect::from_center_size(place.center(), text.size());
+    painter.rect_filled(at.expand(Space::S), 0.0, t.well);
+    painter.galley(at.min, text, t.well_ink);
+}
+
 impl DeckView {
     /// The box's panel, `height` tall across the width left.
     pub(crate) fn dn2_view(
@@ -73,6 +86,10 @@ impl DeckView {
                 Rect::from_min_max(egui::pos2(room.left(), room.bottom() - controls), room.max);
             let ui = &mut ui.new_child(UiBuilder::new().max_rect(rect));
             self.stem_controls_row(ui, two_rows, out);
+        }
+        if view >= VIEW_LEAST && self.box_absent() {
+            let place = Rect::from_min_size(room.min, vec2(width, view));
+            not_connected(ui, place);
         }
         self.dn2_panels(ui.ctx());
         self.snapshot_popup(ui.ctx());

@@ -832,3 +832,62 @@ fn the_box_s_switches_stay_in_place_with_or_without_the_analysers() {
     assert_eq!(at(&h)[0].left(), with[0].left(), "the same place");
     assert!(with[0].left() > card.center().x, "at the right: {with:?}");
 }
+
+/// The box unplugged: nothing moves in its waveforms, its deck says so,
+/// and its controls are greyed until it is back.
+#[test]
+fn a_deck_whose_box_is_unplugged_stands_still_and_is_greyed() {
+    use crate::deck_view::{DeckSize, WaveAbove};
+    use eframe::egui::{self, Color32, Shape};
+    use std::time::Duration;
+    let orange = |shapes: &[egui::epaint::ClippedShape], cue: Color32, strip: egui::Rect| {
+        shapes
+            .iter()
+            .filter(|s| match &s.shape {
+                Shape::LineSegment { points, stroke } => {
+                    stroke.color == cue && strip.contains(points[0].lerp(points[1], 0.5))
+                }
+                _ => false,
+            })
+            .count()
+    };
+    for size in [DeckSize::Full, DeckSize::Essential, DeckSize::Micro] {
+        let mut h = plugged("dn2-unplugged");
+        let state = h.app.engine_state();
+        h.app.set_deck_type(0, DeckType::Overbridge, &state);
+        super::layout::set_row_at(&mut h, 0, WaveAbove::Big);
+        let parts = h.app.decks[0].parts();
+        h.app.decks[0].set_layout(size, parts);
+        h.frame();
+        assert!(h.app.decks[0].stems_usable(), "{size:?}: plugged in");
+        h.app.outbox.push(Command::Deck(0, DeckCommand::TogglePlay));
+        h.frame();
+        let view = h.app.decks[0].live_view.as_ref().expect("a viewer");
+        assert!(view.box_playing);
+
+        h.app.dn2.unplug();
+        h.frame();
+        let head = |h: &mut Harness| {
+            let state = h.app.engine_state();
+            h.app.decks[0].scrolled(&state.decks[0])
+        };
+        let before = head(&mut h).position_s;
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(10));
+            h.frame();
+        }
+        assert!((head(&mut h).position_s - before).abs() < 1e-9, "{size:?}");
+        let view = h.app.decks[0].live_view.as_ref().expect("a viewer");
+        assert!(!view.box_playing, "{size:?}: no loop playhead");
+        assert!(!h.app.decks[0].stems_usable(), "{size:?}: greyed");
+
+        let shapes = super::cues::frame_with(&mut h, Vec::new());
+        let strip = h.app.decks[0].strip_rect().expect("a strip");
+        let cue = crate::theme::get(&h.ctx).cue;
+        assert_eq!(orange(&shapes, cue, strip), 0, "{size:?}: a box has no cue");
+        if size == DeckSize::Full {
+            let said = super::section_lanes::painted(&mut h, "Not connected");
+            assert_eq!(said.len(), 1, "{size:?}: the panel says so");
+        }
+    }
+}

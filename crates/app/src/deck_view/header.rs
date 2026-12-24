@@ -184,6 +184,10 @@ pub(crate) fn resulting_key(
     }
 }
 
+/// How much of an Overbridge deck's mark shows while its box is not
+/// plugged in.
+const GONE: f32 = 0.35;
+
 impl DeckView {
     #[allow(clippy::too_many_lines)]
     pub(super) fn header(
@@ -251,6 +255,9 @@ impl DeckView {
                     color,
                 )
             }
+            // A box that is not there: its name dimmed, and why it is not
+            // plain to read.
+            Show::Track if self.box_absent() => (title, t.text_dim, artist, t.text),
             Show::Track => (title, t.text, artist, t.text_dim),
         };
         let small = self.header_small();
@@ -292,7 +299,11 @@ impl DeckView {
                     response.dnd_set_drag_payload(self.deck_drag());
                 }
                 if self.dn2.look.is_some() {
-                    covers::paint_mark(ui.painter(), rect, color);
+                    let mut painter = ui.painter().clone();
+                    if self.box_absent() {
+                        painter.multiply_opacity(GONE);
+                    }
+                    covers::paint_mark(&painter, rect, color);
                 } else {
                     covers::paint(
                         ui.painter(),
@@ -353,7 +364,9 @@ impl DeckView {
                         // puts the box's buttons before it, on its one line.
                         ui.horizontal(|ui| {
                             if small {
-                                self.dn2_buttons(ui, sync, out);
+                                ui.add_enabled_ui(!self.box_absent(), |ui| {
+                                    self.dn2_buttons(ui, sync, out);
+                                });
                             }
                             let picker = super::layout_menu::ROW + ui.spacing().item_spacing.x;
                             let room = (ui.available_width() - picker).max(0.0);
@@ -372,7 +385,11 @@ impl DeckView {
                         // An Overbridge deck: its buttons beside the cover,
                         // the box's state on the line under them, where a
                         // track deck has its third line, so it is not cut.
-                        ui.horizontal(|ui| self.dn2_buttons(ui, sync, out));
+                        ui.horizontal(|ui| {
+                            ui.add_enabled_ui(!self.box_absent(), |ui| {
+                                self.dn2_buttons(ui, sync, out);
+                            });
+                        });
                         line(ui, &artist, 12.5, artist_color, false);
                     } else {
                         line(ui, &artist, 13.5, artist_color, false);
@@ -880,7 +897,7 @@ impl DeckView {
             .then_some((sync.clock_bpm, state.tempo));
         let fader = ui
             .add_enabled(
-                !fader_rule.follows,
+                !fader_rule.follows && !self.box_absent(),
                 crate::toolkit::Fader::new(&mut shown, -1.0..=1.0, 0.0, length).readout(|s| {
                     let tempo = 1.0 - f64::from(s * range);
                     match bpm_of {

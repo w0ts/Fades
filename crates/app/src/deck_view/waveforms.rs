@@ -276,6 +276,11 @@ impl DeckView {
         }
     }
 
+    /// Whether the deck's Overbridge box is not plugged in.
+    pub(crate) fn box_absent(&self) -> bool {
+        self.dn2.look.as_ref().is_some_and(|l| l.absent().is_some())
+    }
+
     /// Whether the deck plays an Overbridge box.
     pub fn plays_a_box(&self) -> bool {
         self.dn2.look.is_some()
@@ -1140,6 +1145,10 @@ impl DeckView {
         state: &DeckState,
         t: &theme::Theme,
     ) {
+        // Only a track has a cue point.
+        if !state.loaded {
+            return;
+        }
         let cue_x = waveform::x_of(rect, window, state.cue_s);
         waveform::marker(painter, rect, cue_x, t.cue, 2.0);
     }

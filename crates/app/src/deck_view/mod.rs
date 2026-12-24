@@ -2146,7 +2146,10 @@ impl DeckView {
         let top = ui.cursor().top();
         self.header_band(ui, state, sync, out);
         let rest = (inner - (ui.cursor().top() - top)).max(0.0);
-        self.band(ui, rest, |this, ui| this.dn2_view(ui, (state, rest), out));
+        self.band(ui, rest, |this, ui| {
+            let there = !this.box_absent();
+            ui.add_enabled_ui(there, |ui| this.dn2_view(ui, (state, rest), out));
+        });
     }
 
     /// The performance deck: the header, the sync row, the whole-track

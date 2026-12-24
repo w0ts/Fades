@@ -300,16 +300,22 @@ impl Look {
         )
     }
 
-    /// The line under the deck's title: only while the box is not
-    /// playing yet or something is in the way (first: it is not plugged
-    /// in).
-    pub fn text(&self) -> String {
-        if let Some(absent) = remembered::not_connected(
+    /// What the deck says while its box is not plugged in; none while it
+    /// is there. Its controls are greyed then.
+    pub fn absent(&self) -> Option<String> {
+        remembered::not_connected(
             self.chosen.as_ref(),
             &self.boxes,
             self.listed,
             &self.device_names,
-        ) {
+        )
+    }
+
+    /// The line under the deck's title: only while the box is not
+    /// playing yet or something is in the way (first: it is not plugged
+    /// in).
+    pub fn text(&self) -> String {
+        if let Some(absent) = self.absent() {
             return absent;
         }
         match &self.link {
@@ -444,6 +450,12 @@ impl Runtime {
             detached: true,
             ..Self::default()
         }
+    }
+
+    /// Every box is unplugged.
+    #[cfg(test)]
+    pub fn unplug(&mut self) {
+        self.boxes.clear();
     }
 
     /// Whether an Overbridge deck plays its box: the box's sound streams

@@ -301,8 +301,8 @@ impl DeckView {
     /// while they are separated, at least a first part of them. Until then
     /// every stem control is greyed.
     pub(crate) fn stems_usable(&self) -> bool {
-        // An Overbridge box's four groups are always its stems.
-        self.dn2.look.is_some()
+        // An Overbridge box's four groups are its stems while it is there.
+        self.plays_a_box() && !self.box_absent()
             || self.loaded.as_ref().is_some_and(|l| {
                 l.stems.is_some() && l.growing.as_deref().is_none_or(|g| g.separated() > 0)
             })
@@ -386,7 +386,7 @@ impl DeckView {
     /// names they will have, with their controls greyed.
     pub(super) fn stem_info(&self) -> (Vec<fades_formats::stem::StemInfo>, bool) {
         if self.dn2.look.is_some() {
-            return (crate::dn2::group_stems(), true);
+            return (crate::dn2::group_stems(), self.stems_usable());
         }
         let info = self.loaded.as_ref().and_then(|l| l.stems.clone());
         (

@@ -527,9 +527,10 @@ impl App {
             let deck = &mut self.decks[d];
             if deck.dn2.look.is_some() && !deck.live {
                 let saved = &mut self.settings.live_input.boxes[d];
+                let there = !deck.box_absent();
                 feed_box_view(deck, (d, saved), rate, &mut self.engine);
                 if let Some(view) = deck.live_view.as_deref_mut() {
-                    view.box_playing = self.dn2.playing[d];
+                    view.box_playing = self.dn2.playing[d] && there;
                 }
                 continue;
             }
@@ -596,6 +597,7 @@ fn feed_box_view(
     let fresh = deck.live_view.is_none();
     let frame_at = deck.frame_at();
     let groups = deck.dn2.look.as_ref().is_some_and(crate::dn2::Look::groups);
+    let there = !deck.box_absent();
     let view = deck
         .live_view
         .get_or_insert_with(|| Box::new(LiveView::of_box(rate)));
@@ -616,7 +618,8 @@ fn feed_box_view(
             });
         }
     }
-    if let Some(now) = frame_at {
+    // Without the box nothing comes in: the waveform stands still.
+    if let Some(now) = frame_at.filter(|_| there) {
         view.follow_recording(now);
     }
 }
