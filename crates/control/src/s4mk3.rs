@@ -1025,7 +1025,7 @@ pub mod colour {
     }
 
     /// The hue of `rgb` in degrees; `None` for a grey.
-    fn hue([r, g, b]: [u8; 3]) -> Option<f32> {
+    pub fn hue([r, g, b]: [u8; 3]) -> Option<f32> {
         let max = r.max(g).max(b);
         let min = r.min(g).min(b);
         if max - min < GREY_SPREAD {

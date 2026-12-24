@@ -329,6 +329,22 @@ mod tests {
             press([0xB5, 0x1F, 0x7F]),
             is(Action::Hotcue { deck: 1, slot: 7 })
         );
+        assert_eq!(
+            press([0xB4, 0x31, 0x7F]),
+            is(Action::LoopSize {
+                deck: 0,
+                beats: 0.25
+            })
+        );
+        for (row, stem) in [3, 2, 1, 0].into_iter().enumerate() {
+            let mute = Action::Stem {
+                deck: 1,
+                stem,
+                part: crate::StemPart::Mute,
+            };
+            let pad = 0x57 + 2 * u8::try_from(row).unwrap();
+            assert_eq!(press([0xB5, pad, 0x7F]), is(mute), "the deck's own order");
+        }
         let backwards = Action::Reverse { deck: 0 };
         assert_eq!(press([0xB0, 0x1C, 0x7F]), is(backwards));
         assert_eq!(

@@ -15,6 +15,7 @@ pub mod modifier;
 mod move_size;
 mod native_rows;
 pub mod output;
+pub mod pad_colours;
 pub mod pad_modes;
 pub mod pads;
 pub mod poti;

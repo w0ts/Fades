@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use crate::feedback::Feedback;
+use crate::feedback::{Feedback, HotcueKind};
 use crate::modifier::{Condition, Modifiers};
+use crate::pad_colours::Palette;
 use crate::{Action, Input, InputEvent, MidiKind};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -29,6 +30,9 @@ pub struct OutMapping {
     /// While the value is off, the LED blinks instead of staying dark.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub blink: bool,
+    /// A hotcue's light takes the cue's own colour, from these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colours: Option<Palette>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -54,6 +58,7 @@ impl OutMapping {
             invert: false,
             focus: false,
             blink: false,
+            colours: None,
             port: None,
             device: None,
             comment: String::new(),
@@ -184,6 +189,10 @@ pub fn value(action: Action, f: &Feedback, modifiers: &Modifiers) -> Option<OutV
         Action::Master { deck: d } => on(deck(d)?.master),
         Action::Keylock { deck: d } => on(deck(d)?.keylock),
         Action::LoopActive { deck: d } => on(deck(d)?.loop_active),
+        Action::LoopSize { deck: d, beats } => {
+            let d = deck(d)?;
+            on(d.loop_active && d.loop_size == crate::feedback::loop_size_index(beats))
+        }
         Action::Reverse { deck: d } => on(deck(d)?.reverse),
         Action::DeckTick { deck: d } => on(*f.ticks.get(d)?),
         Action::MasterTick => on(f.master_tick),
@@ -347,6 +356,18 @@ pub fn level(m: &OutMapping, v: OutValue) -> u8 {
     (lo + x * (hi - lo)).clamp(0.0, 127.0) as u8
 }
 
+/// The light of a set hotcue in its own colour, for a row that takes one.
+fn cue_colour(m: &OutMapping, action: Action, f: &Feedback) -> Option<u8> {
+    let (Some(palette), Action::Hotcue { deck, slot }) = (m.colours, action) else {
+        return None;
+    };
+    let d = f.decks.get(deck)?;
+    if *d.hotcues.get(slot)? == HotcueKind::Empty {
+        return Some(m.midi_range.0);
+    }
+    Some(palette.nearest(*d.hotcue_colours.get(slot)?))
+}
+
 pub fn message(output: &Input, level: u8) -> Option<[u8; 3]> {
     let Input::Midi {
         channel,
@@ -418,7 +439,7 @@ impl Sender {
                 };
                 v
             };
-            let mut lv = level(m, v);
+            let mut lv = cue_colour(m, action, f).unwrap_or_else(|| level(m, v));
             if m.blink && self.blink && lv == m.midi_range.0 {
                 lv = level(m, OutValue::OnOff(true));
             }
@@ -630,6 +651,50 @@ mod tests {
         assert_eq!(s.update(&mappings, &f, &free, &[], true), [[0x91, 1, 127]]);
         s.reset();
         assert_eq!(s.update(&mappings, &f, &free, &[], false), [[0x91, 1, 127]]);
+    }
+
+    #[test]
+    fn a_hotcue_light_takes_the_cues_colour() {
+        let mut row = OutMapping::new(note(4), Action::Hotcue { deck: 0, slot: 1 });
+        row.colours = Some(Palette::Sp404);
+        row.midi_range = (0, 19);
+        let mut f = Feedback::default();
+        let mut s = Sender::default();
+        let mut sent = |f: &Feedback| {
+            s.update(
+                std::slice::from_ref(&row),
+                f,
+                &Modifiers::default(),
+                &[],
+                false,
+            )
+        };
+        assert_eq!(sent(&f), [[0x91, 4, 0]], "no cue");
+        f.decks[0].hotcues[1] = HotcueKind::Cue;
+        f.decks[0].hotcue_colours[1] = [255, 0, 0];
+        assert_eq!(sent(&f), [[0x91, 4, 0x11]]);
+        f.decks[0].hotcue_colours[1] = [0, 60, 255];
+        assert_eq!(sent(&f), [[0x91, 4, 0x13]], "a new colour shows at once");
+    }
+
+    #[test]
+    fn only_the_playing_loops_size_lights() {
+        let size = |beats| Action::LoopSize { deck: 0, beats };
+        let rows = [
+            OutMapping::new(note(4), size(4.0)),
+            OutMapping::new(note(5), size(8.0)),
+        ];
+        let mut f = Feedback::default();
+        let mut s = Sender::default();
+        let free = Modifiers::default();
+        f.decks[0].loop_size = crate::feedback::loop_size_index(4.0);
+        assert_eq!(
+            s.update(&rows, &f, &free, &[], false),
+            [[0x91, 4, 0], [0x91, 5, 0]],
+            "picked, but no loop plays"
+        );
+        f.decks[0].loop_active = true;
+        assert_eq!(s.update(&rows, &f, &free, &[], false), [[0x91, 4, 127]]);
     }
 
     #[test]
