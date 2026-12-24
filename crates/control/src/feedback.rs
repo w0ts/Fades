@@ -34,6 +34,7 @@ pub struct StemFeedback {
     pub colour: [u8; 3],
     pub muted: bool,
     pub filter_on: bool,
+    pub fx_on: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

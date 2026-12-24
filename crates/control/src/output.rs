@@ -225,6 +225,14 @@ pub fn value(action: Action, f: &Feedback, modifiers: &Modifiers) -> Option<OutV
             .stems
             .and_then(|s| s.get(stem).copied())
             .is_some_and(|s| s.muted)),
+        Action::Stem {
+            deck: d,
+            stem,
+            part: crate::StemPart::FxAmount,
+        } => on(deck(d)?
+            .stems
+            .and_then(|s| s.get(stem).copied())
+            .is_some_and(|s| s.fx_on)),
         Action::MixerFxOn { channel: c } => on(channel(c)?.mixer_fx_on),
         Action::ChannelFxSelect { channel: c, slot } => {
             on(usize::from(channel(c)?.mixer_fx) == slot)
@@ -720,6 +728,24 @@ mod tests {
             [[0x91, 4, 0]],
             "a track without stems turns it off"
         );
+    }
+
+    #[test]
+    fn a_stem_s_fx_light_follows_its_send() {
+        let send = Action::Stem {
+            deck: 0,
+            stem: 1,
+            part: crate::StemPart::FxAmount,
+        };
+        let free = Modifiers::default();
+        let row = [OutMapping::new(note(4), send)];
+        let mut f = Feedback::default();
+        let mut s = Sender::default();
+        assert_eq!(s.update(&row, &f, &free, &[], false), [[0x91, 4, 0]]);
+        let mut stems = [crate::feedback::StemFeedback::default(); 4];
+        stems[1].fx_on = true;
+        f.decks[0].stems = Some(stems);
+        assert_eq!(s.update(&row, &f, &free, &[], false), [[0x91, 4, 127]]);
     }
 
     #[test]

@@ -124,6 +124,7 @@ fn with_stems(st: &mut S4State, deck: usize) {
         colour: [0, 0, 255],
         muted: k == 3,
         filter_on: false,
+        fx_on: false,
     }));
 }
 

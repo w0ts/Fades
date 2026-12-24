@@ -316,6 +316,7 @@ impl DeckView {
                 colour: stem_colour(info, stem),
                 muted: c.mute,
                 filter_on: c.filter_active(),
+                fx_on: c.fx_active(),
             }
         }))
     }

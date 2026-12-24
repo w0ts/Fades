@@ -2614,6 +2614,7 @@ mod tests {
             colour: [255, 0, 0],
             muted: k == 1,
             filter_on,
+            fx_on: false,
         }));
     }
 

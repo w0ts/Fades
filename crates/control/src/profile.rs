@@ -374,6 +374,12 @@ mod tests {
             };
             let pad = 0x57 + 2 * u8::try_from(row).unwrap();
             assert_eq!(press([0xB5, pad, 0x7F]), is(mute), "the deck's own order");
+            let send = Action::Stem {
+                deck: 1,
+                stem,
+                part: crate::StemPart::FxAmount,
+            };
+            assert_eq!(press([0xB5, pad + 1, 0x7F]), is(send), "its FX beside it");
         }
         let backwards = Action::Reverse { deck: 0 };
         assert_eq!(press([0xB0, 0x1C, 0x7F]), is(backwards));

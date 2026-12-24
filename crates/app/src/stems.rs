@@ -66,6 +66,11 @@ pub fn apply(controls: &mut StemControls, part: StemPart, trigger: Trigger) -> b
         StemPart::Filter | StemPart::FilterEngaged => level(controls.filter)
             .map(|v| controls.filter = v)
             .is_some(),
+        // A button takes the send all the way out, and back in.
+        StemPart::FxAmount if trigger == Trigger::Press => {
+            controls.fx_send = if controls.fx_active() { 0.0 } else { 1.0 };
+            true
+        }
         StemPart::FxAmount => level(controls.fx_send)
             .map(|v| controls.fx_send = v)
             .is_some(),
@@ -647,6 +652,11 @@ mod tests {
         assert!(!c.fx_active(), "send at 0: off");
         assert!(apply(&mut c, StemPart::FxAmount, Trigger::Set(0.1)));
         assert!(c.fx_active(), "send above 0: on");
+        for (send, what) in [(0.0, "any send goes out"), (1.0, "and comes back full")] {
+            assert!(apply(&mut c, StemPart::FxAmount, Trigger::Press));
+            assert!((c.fx_send - send).abs() < f32::EPSILON, "{what}");
+        }
+        assert!(!apply(&mut c, StemPart::FxAmount, Trigger::Release));
     }
 
     #[test]
