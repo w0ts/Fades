@@ -8,6 +8,8 @@ use crate::feedback::Feedback;
 pub enum Control {
     Playing,
     InActiveLoop,
+    /// A loop in is set and waits for its out.
+    LoopInSet,
     TempoRange,
     #[serde(alias = "DeckFlavor")]
     DeckType,
@@ -40,6 +42,7 @@ impl Control {
         [
             Self::Playing,
             Self::InActiveLoop,
+            Self::LoopInSet,
             Self::TempoRange,
             Self::DeckType,
         ]
@@ -50,7 +53,7 @@ impl Control {
 
     pub fn range(self) -> (i32, i32) {
         match self {
-            Self::Playing | Self::InActiveLoop => (0, 1),
+            Self::Playing | Self::InActiveLoop | Self::LoopInSet => (0, 1),
             Self::TempoRange => (0, 13),
             Self::DeckType | Self::FxMode => (0, 2),
             Self::HotcueType { .. } => (-1, 5),
@@ -67,6 +70,7 @@ impl Control {
         match self {
             Self::Playing => "Play".into(),
             Self::InActiveLoop => "In Loop".into(),
+            Self::LoopInSet => "Loop In Set".into(),
             Self::TempoRange => "Tempo Range".into(),
             Self::DeckType => "Deck Type".into(),
             Self::HotcueType { slot } => format!("Hotcue {} Type", slot + 1),
@@ -107,6 +111,7 @@ impl StateCondition {
         Some(match self.control {
             Control::Playing => i32::from(d.playing),
             Control::InActiveLoop => i32::from(d.in_loop),
+            Control::LoopInSet => i32::from(d.loop_in_set),
             Control::TempoRange => i32::from(d.tempo_range),
             Control::DeckType => {
                 if d.sample_deck.is_some() {
@@ -199,7 +204,10 @@ mod tests {
         assert_eq!(Control::from_id(736), None, "sample decks");
         assert_eq!(c(Control::FxMode, Some(0), 1).label(), "FX 1 Mode = 1");
         assert_eq!(c(Control::Playing, None, 1).label(), "Focus Play = 1");
-        assert_eq!(Control::all().count(), 15);
+        assert!(!hold(&[c(Control::LoopInSet, Some(1), 1)], &f));
+        f.decks[1].loop_in_set = true;
+        assert!(hold(&[c(Control::LoopInSet, Some(1), 1)], &f));
+        assert_eq!(Control::all().count(), 16);
         assert!(Control::all().all(|c| c.range().0 < c.range().1));
     }
 }

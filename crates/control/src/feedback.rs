@@ -152,6 +152,7 @@ pub struct DeckFeedback {
     pub keylock: bool,
     pub loop_active: bool,
     pub in_loop: bool,
+    pub loop_in_set: bool,
     pub tempo_range: u8,
     pub loop_size: u8,
     pub turntable: bool,

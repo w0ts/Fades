@@ -329,12 +329,32 @@ mod tests {
             press([0xB5, 0x1F, 0x7F]),
             is(Action::Hotcue { deck: 1, slot: 7 })
         );
+        let (set, _) = model("SP-404MKII");
+        let mut f = crate::feedback::Feedback::default();
+        for (waits, action) in [
+            (true, Action::LoopOut { deck: 0 }),
+            (false, Action::LoopActive { deck: 0 }),
+        ] {
+            f.decks[0].loop_in_set = waits;
+            let on: Vec<Action> = set
+                .mappings
+                .iter()
+                .filter(|m| crate::output::message(&m.input, 0) == Some([0xB4, 0x32, 0]))
+                .filter(|m| crate::state::hold(&m.gate.states, &f))
+                .map(|m| m.action)
+                .collect();
+            assert_eq!(on, [action], "out after an in, else on and off");
+        }
         assert_eq!(
-            press([0xB4, 0x32, 0x7F]),
+            press([0xBF, 0x1C, 0x7F]),
             is(Action::LoopSize {
-                deck: 0,
-                beats: 4.0
+                deck: 1,
+                beats: 8.0
             })
+        );
+        assert_eq!(
+            press([0xBF, 0x1D, 0x7F]),
+            [(Action::LoopMove { deck: 0 }, Trigger::Delta(-1.0))]
         );
         for (pad, step) in [(0x33, -1.0), (0x34, 1.0)] {
             assert_eq!(

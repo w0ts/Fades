@@ -1118,6 +1118,7 @@ fn feedback(state: &EngineState, quantize: bool, turntable: [bool; DECKS]) -> Fe
         d.reverse = s.reverse;
         d.keylock = s.keylock;
         d.loop_active = s.loop_active;
+        d.loop_in_set = s.loop_start_s.is_some() && s.loop_end_s.is_none();
         d.in_loop = s.loop_active
             && s.loop_start_s
                 .zip(s.loop_end_s)
@@ -1430,11 +1431,15 @@ mod tests {
         state.ticks[3] = true;
         state.decks[0].loop_active = true;
         state.decks[0].loop_start_s = Some(1.0);
+        assert!(
+            feedback(&state, true, [false; DECKS]).decks[0].loop_in_set,
+            "waits for its out"
+        );
         state.decks[0].loop_end_s = Some(2.0);
         state.decks[0].position_s = 1.5;
         let f = feedback(&state, true, [false; DECKS]);
         assert!(f.decks[0].keylock && f.channels[2].mute && f.ticks[3]);
-        assert!(f.decks[0].in_loop && f.fx[2].mode == 1);
+        assert!(f.decks[0].in_loop && !f.decks[0].loop_in_set && f.fx[2].mode == 1);
         state.fx.units[1].mode = FxMode::DrumMachine;
         state.fx.units[1].pattern.duck = true;
         let f = feedback(&state, true, [false; DECKS]);
