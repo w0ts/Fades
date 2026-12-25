@@ -474,16 +474,20 @@ fn what_leaves_the_desktop_never_holds_a_path() {
 
 /// A server whose gate follows `busy`.
 fn start_gated(lib: Library, busy: &Arc<std::sync::atomic::AtomicBool>) -> Rig {
+    let flag = Arc::clone(busy);
+    start_with_gate(lib, move || flag.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+/// A server that asks `busy` at the start of a pull and before each batch.
+fn start_with_gate(lib: Library, busy: impl Fn() -> bool + Send + Sync + 'static) -> Rig {
     let identity = Identity::generate().unwrap();
     let pins = Pins::new();
-    let flag = Arc::clone(busy);
     let options = ServerOptions {
         name: "Studio Mac".into(),
         bind: SocketAddr::from(([127, 0, 0, 1], 0)),
         idle: Duration::from_secs(5),
         gate: Some(crate::Gate::new(move || {
-            flag.load(std::sync::atomic::Ordering::SeqCst)
-                .then(|| "A deck is playing.".to_string())
+            busy().then(|| "A deck is playing.".to_string())
         })),
         ..ServerOptions::default()
     };
@@ -547,7 +551,7 @@ fn a_playing_deck_refuses_the_pull_and_the_stats_say_so() {
 
 #[test]
 fn a_deck_started_in_the_middle_ends_the_pull_with_the_busy_error() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let (mut mac, ..) = desktop(600);
     for id in mac
         .tracks()
@@ -558,19 +562,15 @@ fn a_deck_started_in_the_middle_ends_the_pull_with_the_busy_error() {
     {
         mac.track_uid(id).unwrap();
     }
-    let busy = Arc::new(AtomicBool::new(false));
-    let rig = start_gated(mac, &busy);
+    // The deck starts once the server has asked three times: counted there, as
+    // on a busy machine it has sent every batch before the client reads two.
+    let asked = AtomicUsize::new(0);
+    let rig = start_with_gate(mac, move || asked.fetch_add(1, Ordering::SeqCst) >= 3);
     let port = rig.server.addr().port();
     let client = new_client(Pins::new());
     client.pair(&payload(&rig)).unwrap();
-    let flag = Arc::clone(&busy);
     let options = PullOptions {
         batch: 100,
-        progress: crate::ProgressFn::new(move |p| {
-            if p.batches == 2 {
-                flag.store(true, Ordering::SeqCst);
-            }
-        }),
         ..quick()
     };
     let mut pad = tablet();
