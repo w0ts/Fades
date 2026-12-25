@@ -250,6 +250,29 @@ fn what_is_due_goes_at_the_start_and_is_said() {
 }
 
 #[test]
+fn what_is_due_is_said_with_its_time_before_the_trash_was_first_listed() {
+    let d = Desk::new(&["a.mp3"]);
+    let file = d.file("old.mp3");
+    std::fs::write(&file, b"x").unwrap();
+    let put = Put {
+        file,
+        ..Put::default()
+    };
+    let day = 24 * 60 * 60 * 1000;
+    let now = crate::trash::now_ms();
+    d.own().put(&put, now - 8 * day).unwrap();
+    d.own().keep_for(KeepFor::Week).unwrap();
+    crate::trash::looked_at(&d.dir.path().join(".trash"), now - day);
+    let mut b = Browser::in_memory();
+    // Not `set_trash`, which lists it: that list has not come yet.
+    b.trash.trash = Trash::Own(d.own());
+    b.tick_trash();
+    b.wait_for_trash();
+    let said = "Deleted for good: 1 file (1 B), in the Trash for 7 days";
+    assert!(b.activity.entries().any(|e| e.text == said));
+}
+
+#[test]
 fn the_page_is_listed_while_it_holds_files_and_acts_on_each() {
     let ctx = context();
     let mut d = Desk::new(&["Ann - A.mp3", "Bob - B.mp3"]);

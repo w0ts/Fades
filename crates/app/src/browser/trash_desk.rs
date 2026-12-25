@@ -35,7 +35,7 @@ enum By {
 
 enum Event {
     Back(Vec<Returned>, Vec<String>),
-    Deleted(Emptied, By),
+    Deleted(Emptied, Option<KeepFor>),
     /// The time to keep files could not be written.
     NotKept(String),
     /// A job ended: what is in the trash now.
@@ -74,7 +74,7 @@ pub(super) fn files_text(files: usize) -> String {
 }
 
 pub(crate) struct Desk {
-    trash: Trash,
+    pub(super) trash: Trash,
     pub(super) listing: Listing,
     /// Jobs running.
     running: usize,
@@ -175,16 +175,17 @@ pub(super) fn empty_question(held: Held) -> String {
 }
 
 /// What was deleted for good, in one line.
-fn deleted_text(emptied: &Emptied, by: By, keep: KeepFor) -> String {
+/// `time` is how long it stayed, when that was why.
+fn deleted_text(emptied: &Emptied, time: Option<KeepFor>) -> String {
     let what = format!(
         "{} {} ({})",
         tr("Deleted for good:"),
         files_text(emptied.files),
         size_text(emptied.bytes)
     );
-    match by {
-        By::Person => what,
-        By::Time => format!("{what}, {} {}", tr("in the Trash for"), tr(keep.name())),
+    match time {
+        None => what,
+        Some(keep) => format!("{what}, {} {}", tr("in the Trash for"), tr(keep.name())),
     }
 }
 
@@ -230,7 +231,7 @@ impl Browser {
                     self.trash.listing = listing;
                 }
                 Event::Back(returned, problems) => self.take_back(returned, problems),
-                Event::Deleted(emptied, by) => self.say_deleted(&emptied, by),
+                Event::Deleted(emptied, time) => self.say_deleted(&emptied, time),
                 Event::NotKept(e) => {
                     crate::toast::error(format!("{} {e}", tr("The choice cannot be saved:")));
                 }
@@ -241,14 +242,15 @@ impl Browser {
         if self.trash.trash.own().is_some() && rules::look_again(self.trash.looked_ms, now_ms) {
             self.trash.looked_ms = Some(now_ms);
             self.trash.run(self.ctx.as_ref(), By::Time, move |own| {
-                Some(Event::Deleted(own.look(now_ms), By::Time))
+                let emptied = own.look(now_ms);
+                Some(Event::Deleted(emptied, Some(own.list().keep)))
             });
         }
     }
 
-    fn say_deleted(&mut self, emptied: &Emptied, by: By) {
+    fn say_deleted(&mut self, emptied: &Emptied, time: Option<KeepFor>) {
         if emptied.files > 0 {
-            let text = deleted_text(emptied, by, self.trash.listing.keep);
+            let text = deleted_text(emptied, time);
             crate::toast::info(text.clone());
             self.activity.push(crate::activity::Level::Done, text);
         }
@@ -366,7 +368,7 @@ impl Browser {
     }
 
     pub(super) fn answer_trash(&mut self, answer: TrashAsk) {
-        let emptied = |e| Some(Event::Deleted(e, By::Person));
+        let emptied = |e| Some(Event::Deleted(e, None));
         let ctx = self.ctx.as_ref();
         match answer {
             TrashAsk::Delete(ids) => self
