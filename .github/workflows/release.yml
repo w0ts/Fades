@@ -37,8 +37,6 @@ concurrency:
 
 env:
   PACKAGER_VERSION: 0.11.8
-  CREATE_DMG_VERSION: 1.3.0
-  CREATE_DMG_SHA256: c50d2bc97c3d6292642bac55f530d247eaf4bf65ee605f26b4caf339383e381c
 
 jobs:
   version:
@@ -273,17 +271,7 @@ jobs:
 
       - name: Disk image
         if: runner.os == 'macOS'
-        run: |
-          dir="$RUNNER_TOOL_CACHE/create-dmg-$CREATE_DMG_VERSION"
-          if [ ! -x "$dir/create-dmg" ]; then
-            archive="$RUNNER_TEMP/create-dmg.tar.gz"
-            curl -fsSL -o "$archive" "https://github.com/create-dmg/create-dmg/archive/refs/tags/v$CREATE_DMG_VERSION.tar.gz"
-            echo "$CREATE_DMG_SHA256  $archive" | shasum -a 256 -c -
-            mkdir -p "$dir"
-            tar -xzf "$archive" -C "$dir" --strip-components 1
-          fi
-          CREATE_DMG="$dir/create-dmg" packaging/macos/dmg/make-dmg.sh \
-            "target/packages/$PRODUCT.app" "target/packages/$PRODUCT.dmg"
+        run: packaging/macos/dmg/make-dmg.sh "target/packages/$PRODUCT.app" "target/packages/$PRODUCT.dmg"
 
       - name: Sign the disk image
         if: runner.os == 'macOS'
@@ -326,11 +314,13 @@ jobs:
             target/packages/*.AppImage*
           if-no-files-found: error
 
+  # Only in a manual run (the release does not use them): the two models.
   # The similarity model, built from its published weights to check it still
   # matches MODEL_SHA256 in crates/separate/src/embed.rs; the app downloads
   # it from the models release (MODELS_RELEASE).
   similarity-model:
     needs: version
+    if: needs.version.outputs.release != 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
@@ -360,6 +350,7 @@ jobs:
   # the models release (MODELS_RELEASE).
   stem-model:
     needs: version
+    if: needs.version.outputs.release != 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
@@ -414,9 +405,15 @@ jobs:
           fetch-depth: 0
       - name: Release notes
         run: |
-          previous=$(git describe --tags --abbrev=0 "$GITHUB_REF_NAME^" 2>/dev/null || true)
-          git log --no-merges --format='- %s' "${previous:+$previous..}$GITHUB_REF_NAME" \
-            | { grep -vE '^- Release v[0-9]' || true; } > "$RUNNER_TEMP/notes.md"
+          # The tag's message below its first line; the checkout keeps the commit
+          # only, so the tag itself is fetched. Without one: the commits' subjects.
+          git fetch --quiet --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          git tag -l --format='%(contents:body)' "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            previous=$(git describe --tags --abbrev=0 "$GITHUB_REF_NAME^" 2>/dev/null || true)
+            git log --no-merges --format='- %s' "${previous:+$previous..}$GITHUB_REF_NAME" \
+              | { grep -vE '^- Release v[0-9]' || true; } > "$RUNNER_TEMP/notes.md"
+          fi
           cat "$RUNNER_TEMP/notes.md"
       - uses: actions/download-artifact@v4
         with:
