@@ -9,10 +9,10 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::Arc;
 
-use fades_deck::growing::{self, GrowingStems, StemBlock};
+use fades_deck::growing::{self, GrowingStems, GrowingTrack, StemBlock};
 use fades_deck::handover::HANDED_OVER;
 use fades_deck::prepare::{Preparer, Request};
-use fades_deck::{Command, Deck, Keylock, KeylockEngine, STEMS, Stems, Track};
+use fades_deck::{Command, Deck, Keylock, KeylockEngine, Material, STEMS, Stems, Track};
 use fades_stretch::work;
 
 struct Counting;
@@ -801,5 +801,46 @@ fn a_jump_out_of_keylocks_range_lands_at_once_and_starts_nothing() {
             rig.deck.prepare_counts().0 > taken,
             "{what}: keylock is back"
         );
+    }
+}
+
+/// The tone, still a decoding track although every block is there.
+fn decoding(track: &Track) -> Arc<GrowingTrack> {
+    let p = GrowingTrack::new(track.sample_rate(), track.frames(), 1);
+    for b in 0..p.blocks() {
+        let frames = p.block_frames(b);
+        let block = track.samples()[2 * frames.start..2 * frames.end].into();
+        assert!(p.publish(b, vec![block].into()));
+    }
+    Arc::new(p)
+}
+
+/// The last block of the decoding comes in between the asking and the
+/// landing: it is the same audio, so what was prepared still serves.
+#[test]
+fn a_track_decoded_meanwhile_keeps_the_start_prepared_for_it() {
+    for fine in [false, true] {
+        let run = |completes: bool| {
+            let track = Arc::new(tone(0));
+            let partial = decoding(&track);
+            let mut rig = cued(false, fine, Serve::Inline, 2);
+            rig.handle(Command::LoadPartial(Arc::clone(&partial)));
+            rig.handle(Command::Play);
+            rig.run(40);
+            rig.handle(Command::Seek { seconds: 5.0 });
+            let mut out = rig.run(1);
+            rig.starts = 0;
+            if completes {
+                let old = rig.deck.handle(Command::Complete {
+                    id: partial.id(),
+                    material: Material::Track(track),
+                });
+                assert!(matches!(old, Some(Material::Partial(_))));
+            }
+            out.extend(rig.run(60));
+            assert_eq!(rig.starts, 0, "fine {fine}, completes {completes}");
+            out
+        };
+        assert!(run(true) == run(false), "fine {fine}: it sounds the same");
     }
 }

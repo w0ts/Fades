@@ -353,7 +353,7 @@ impl Deck {
             self.keylock_transpose(SUB_BLOCK)?
         };
         Some(StartKey {
-            material: material.id(),
+            material: self.material_id(material),
             generation: self.generation,
             position,
             tempo: self.tempo,

@@ -389,6 +389,9 @@ pub struct Deck {
     output_rate: u32,
     track: Option<Material>,
     generation: u64,
+    /// The whole track that took a decoding one's place (`complete`), and
+    /// that one, by `Material::id`: the same audio (`material_id`).
+    completed: Option<(usize, usize)>,
     hotcue_sets: u64,
     seeks: u64,
     jumps: u64,
@@ -547,6 +550,7 @@ impl Deck {
             output_rate,
             track: None,
             generation: 0,
+            completed: None,
             hotcue_sets: 0,
             seeks: 0,
             jumps: 0,
@@ -671,11 +675,23 @@ impl Deck {
 
     fn complete(&mut self, id: u64, material: Material) -> Option<Material> {
         match &self.track {
-            Some(Material::Partial(p)) if p.id() == id && p.layers() == material.layers().len() => {
+            Some(old @ Material::Partial(p))
+                if p.id() == id && p.layers() == material.layers().len() =>
+            {
+                self.completed = Some((material.id(), old.id()));
                 self.track.replace(material)
             }
             _ => Some(material),
         }
+    }
+
+    /// Which audio `material` is, for a prepared start: a track decoded
+    /// meanwhile is still the one the start was prepared for.
+    fn material_id(&self, material: &Material) -> usize {
+        let id = material.id();
+        self.completed
+            .filter(|&(whole, _)| whole == id)
+            .map_or(id, |(_, decoding)| decoding)
     }
 
     /// Stems play on this deck, ready or still being separated.
@@ -1659,6 +1675,7 @@ impl Deck {
 
     fn reset_for_track(&mut self) {
         self.generation += 1;
+        self.completed = None;
         self.forget_starts();
         self.position = 0.0;
         self.reads = [0.0; MAX_LAYERS];
