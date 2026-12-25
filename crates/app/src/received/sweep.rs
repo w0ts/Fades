@@ -268,7 +268,52 @@ pub(crate) fn run(lib: &Mutex<Library>, job: &Job) -> Report {
             Resolved::Ready(ready) => place_ready(&mut access, (job, &ready), &mut report),
         }
     }
+    drop_partials(&mut access, job);
     report
+}
+
+/// Removes the partial copies of tracks whose file is here already. The
+/// engine can start a file again when it was placed before it was told that
+/// nothing more comes for it; the round's end then leaves what it had
+/// written. A partial file of any other track stays: its transfer goes on
+/// from it.
+fn drop_partials(access: &mut Locked<'_>, job: &Job) {
+    for staged in &job.senders {
+        let tracks = std::fs::read_dir(job.staging.join(&staged.dir));
+        for track in tracks.into_iter().flatten().flatten() {
+            let folder = track.path();
+            let Some(partials) = only_partials(&folder) else {
+                continue;
+            };
+            let uid = track.file_name().to_string_lossy().into_owned();
+            let rows = access.with(|l| l.rows_of_uid(&uid)).unwrap_or_default();
+            let here = rows.iter().any(|(_, path)| {
+                !fades_syncdata::is_placeholder(path)
+                    && fades_library::drives::file_of(path).is_file()
+            });
+            if !here {
+                continue;
+            }
+            for partial in partials {
+                if let Err(e) = std::fs::remove_file(&partial) {
+                    log::warn!("received: {}: {e}", partial.display());
+                }
+            }
+            let _ = std::fs::remove_dir(&folder);
+        }
+    }
+}
+
+/// The files of a track's staging folder when all are partial ones (at
+/// least one).
+fn only_partials(folder: &Path) -> Option<Vec<PathBuf>> {
+    let files: Vec<PathBuf> = std::fs::read_dir(folder)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    let partial = |p: &PathBuf| p.extension().is_some_and(|e| e == "part") && p.is_file();
+    (!files.is_empty() && files.iter().all(partial)).then_some(files)
 }
 
 /// A file whose destination and place are known.
@@ -591,6 +636,41 @@ mod tests {
             b.at("incoming/zzz/u4/four.mp3").is_file(),
             "no sender: kept"
         );
+    }
+
+    #[test]
+    fn a_partial_copy_goes_only_when_its_track_is_here() {
+        let b = Bench::new();
+        // u1 is here; u2 waits for its audio; u3 is not known yet; u4's
+        // row names a file that is gone.
+        b.stage("Club/u1/one.mp3");
+        b.stage("Club/u4/four.mp3");
+        std::fs::remove_file(b.at("incoming/Club/u4/four.mp3")).expect("gone");
+        b.lib
+            .lock()
+            .expect("lock")
+            .sync_connection()
+            .execute(
+                "INSERT INTO tracks (path, title, uid) VALUES ('fades-sync:u2', 'T', 'u2')",
+                [],
+            )
+            .expect("row");
+        let partial = |uid: &str| b.at(&format!("incoming/aaa/{uid}/{uid}.mp3.part"));
+        for uid in ["u1", "u2", "u3", "u4"] {
+            std::fs::create_dir_all(partial(uid).parent().expect("parent")).expect("dir");
+            std::fs::write(partial(uid), "half").expect("partial");
+        }
+        let job = Job {
+            staging: b.at("incoming"),
+            senders: vec![mac(&b)],
+            ..Job::default()
+        };
+        run(&b.lib, &job);
+        assert!(!b.at("incoming/aaa/u1").exists(), "here: nothing to resume");
+        for uid in ["u2", "u3", "u4"] {
+            assert!(partial(uid).is_file(), "{uid} still comes");
+        }
+        assert!(b.at("incoming/Club/u1/one.mp3").is_file());
     }
 
     /// Into the music folder chosen, by the tags; while its drive is away
