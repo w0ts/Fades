@@ -26,6 +26,7 @@ export IPHONEOS_DEPLOYMENT_TARGET=14.0
 sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
 export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios="--target=arm64-apple-ios14.0 -isysroot $sdk"
 
+mkdir -p target # not there yet in a fresh checkout
 work="$(mktemp -d "$here/target/ios-device.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
