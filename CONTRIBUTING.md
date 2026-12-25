@@ -39,6 +39,13 @@ cp "<your collection folder>/collection.nml" /tmp/collection.nml
 FADES_NML=/tmp/collection.nml scripts/check.sh
 ```
 
+After a change to the USB export, open its keys with readers other people wrote
+(needs uv, cmake and ffmpeg; about a minute):
+
+```sh
+crates/usb/readers/check.py
+```
+
 Real user data is never committed; `tests/fixtures/` only holds synthetic
 files.
 

@@ -101,3 +101,31 @@ jobs:
       - name: Check
         shell: bash
         run: scripts/check.sh
+
+  # The USB export's keys, opened with readers other people wrote. What a key
+  # holds does not depend on the system, so Linux alone.
+  usb-readers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - name: Linux packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ffmpeg g++ libsqlite3-dev pipx pkg-config zlib1g-dev
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      # Apart from the check, so a failed download is not taken for a bad key.
+      - name: Download the readers
+        run: |
+          for try in 1 2 3; do
+            if pipx run uv run --script crates/usb/readers/check.py --fetch; then exit 0; fi
+            sleep $((try * 10))
+          done
+          echo "::error title=Network::The USB key readers could not be downloaded after 3 tries. The keys were not checked."
+          exit 1
+      - name: Check the keys
+        run: pipx run uv run --script crates/usb/readers/check.py
