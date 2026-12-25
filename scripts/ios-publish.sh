@@ -9,6 +9,7 @@
 #   OTA_SSH=<ssh alias or user@host of the web server>
 #   OTA_DIR=<folder on that server that the web server publishes>
 #   OTA_URL=<https address of that folder, no trailing slash>
+#   OTA_DEVICE=<paired device the release workflow builds for>
 # The folder name should be unguessable: the app carries its provisioning
 # profile (team and device identifiers), so the page is unlisted, not private.
 #

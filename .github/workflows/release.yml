@@ -20,6 +20,9 @@ name: release
 #                           the Apple ID, team and app-specific password that notarize
 # Without the first three the app is signed ad hoc; without the last three it
 # is signed but not notarized.
+#
+# The iOS page (scripts/ios-publish.sh) comes last and holds nothing back. All
+# it needs is on the Mac that builds it, in ~/.config/fades/ota.env.
 
 on:
   push:
@@ -450,3 +453,39 @@ jobs:
           jq -n --arg t "$title" --arg u "$url" --arg d "${body:0:4000}" --arg n "$PRODUCT Releases" \
             '{username: $n, embeds: [{title: $t, url: $u, description: $d, color: 5814783}]}' \
           | curl -sSf -H "Content-Type: application/json" -d @- "$WEBHOOK"
+
+  ios-page:
+    needs: [version, release]
+    if: needs.version.outputs.release == 'true' && github.repository_owner == 'w0ts'
+    runs-on: [self-hosted, macOS]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      # This log is public and the page is unlisted: what the scripts say, with
+      # the address, the team and the device in it, stays in a file on the Mac.
+      - name: Build, sign and publish
+        run: |
+          log="$HOME/Library/Logs/fades-ios-page.log"
+          publish() (
+            set -euo pipefail
+            for dir in "$HOME/.cargo/bin" /opt/homebrew/opt/rustup/bin /usr/local/opt/rustup/bin; do
+              if [ -x "$dir/rustup" ]; then export PATH="$dir:$PATH"; break; fi
+            done
+            export CARGO_BUILD_JOBS=$(( $(sysctl -n hw.ncpu) / 2 ))
+            . "$HOME/.config/fades/ota.env"
+            rustup show active-toolchain || rustup toolchain install
+            rustup target add aarch64-apple-ios
+            nice -n 19 scripts/ios-device.sh "${OTA_DEVICE:?}" --build
+            scripts/ios-publish.sh
+          )
+          set +e
+          publish > "$log" 2>&1
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ]; then
+            echo "::error title=iOS page::Not updated. Why is in ~/Library/Logs/fades-ios-page.log on the Mac."
+            exit 1
+          fi
+          echo "The iOS page has this release."
