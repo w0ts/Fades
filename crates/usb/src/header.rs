@@ -58,11 +58,11 @@ pub fn header(path: &Path) -> Header {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A minimal 16-bit mono WAV at `rate`.
-    fn wav(rate: u32) -> Vec<u8> {
+    pub fn wav(rate: u32) -> Vec<u8> {
         let data = [0u8; 400];
         let mut out = b"RIFF".to_vec();
         out.extend(&(36 + data.len() as u32).to_le_bytes());

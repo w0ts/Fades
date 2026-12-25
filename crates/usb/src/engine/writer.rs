@@ -3,7 +3,8 @@
 //! date added and plays kept), every other track is left alone. A playlist this export names
 //! gets exactly this export's tracks, in order; other playlists are left alone. On Replace,
 //! tracks that point into `Contents/` but are not in this export go, since their audio is
-//! swept from the key, and so do the covers only they pointed at. A cover is stored once: a
+//! swept from the key, and so do the covers only they pointed at and the playlists this
+//! export does not name, unless they hold a track from elsewhere. A cover is stored once: a
 //! row with the same hash is reused. No other cover row is ever changed or removed, whether
 //! or not a track points at it: it may belong to other software.
 
@@ -177,12 +178,16 @@ fn write_performance(db: &Connection, id: i64, t: &EngineTrack) -> Result<()> {
     Ok(())
 }
 
-/// Removes a track and everything that points at it.
-fn remove_track(db: &Connection, id: i64) -> Result<()> {
+/// Removes a track and everything that points at it; a list's entry for a track of another
+/// library, whose number may be the same, stays.
+fn remove_track(db: &Connection, id: i64, uuid: &str) -> Result<()> {
     // One by one, so the list's links are mended around each.
     let entities: Vec<i64> = db
-        .prepare("SELECT id FROM PlaylistEntity WHERE trackId = ?1")?
-        .query_map([id], |r| r.get(0))?
+        .prepare(
+            "SELECT id FROM PlaylistEntity \
+             WHERE trackId = ?1 AND COALESCE(databaseUuid, ?2) = ?2",
+        )?
+        .query_map(params![id, uuid], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for e in entities {
         db.execute("DELETE FROM PlaylistEntity WHERE id = ?1", [e])?;
@@ -194,7 +199,7 @@ fn remove_track(db: &Connection, id: i64) -> Result<()> {
 }
 
 /// Removes our tracks that `w` no longer lists; how many went, and the covers they showed.
-fn remove_unlisted(db: &Connection, w: &Write) -> Result<(usize, BTreeSet<i64>)> {
+fn remove_unlisted(db: &Connection, w: &Write, uuid: &str) -> Result<(usize, BTreeSet<i64>)> {
     let listed: HashSet<&str> = w.tracks.iter().map(|t| t.path.as_str()).collect();
     let ours: Vec<(i64, String, Option<i64>)> = db
         .prepare("SELECT id, path, albumArtId FROM Track WHERE substr(path, 1, ?1) = ?2")?
@@ -206,7 +211,7 @@ fn remove_unlisted(db: &Connection, w: &Write) -> Result<(usize, BTreeSet<i64>)>
     let mut covers = BTreeSet::new();
     for (id, path, art) in ours {
         if !listed.contains(path.as_str()) {
-            remove_track(db, id)?;
+            remove_track(db, id, uuid)?;
             removed += 1;
             covers.extend(art);
         }
@@ -247,6 +252,17 @@ fn remove_unused_covers(db: &Connection, covers: &BTreeSet<i64>) -> Result<Vec<H
     Ok(free)
 }
 
+/// A list's edit date is text (`2026-12-25 10:00:00`), unlike a track's, which is in
+/// seconds: turns the seconds our earlier exports wrote into it.
+fn mend_list_dates(db: &Connection) -> Result<()> {
+    db.execute(
+        "UPDATE Playlist SET lastEditTime = datetime(lastEditTime, 'unixepoch') \
+         WHERE typeof(lastEditTime) = 'integer'",
+        [],
+    )?;
+    Ok(())
+}
+
 /// The list called `title` under `parent` (0 for the top), made last among its siblings
 /// when there is none.
 fn list_id(db: &Connection, title: &str, parent: i64, now: i64) -> Result<i64> {
@@ -262,7 +278,7 @@ fn list_id(db: &Connection, title: &str, parent: i64, now: i64) -> Result<i64> {
     }
     db.execute(
         "INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, \
-         isExplicitlyExported) VALUES (?1, ?2, 1, 0, ?3, 1)",
+         isExplicitlyExported) VALUES (?1, ?2, 1, 0, datetime(?3, 'unixepoch'), 1)",
         params![title, parent, now],
     )?;
     Ok(db.last_insert_rowid())
@@ -291,6 +307,65 @@ fn fill_list(db: &Connection, list: i64, tracks: &[i64], uuid: &str) -> Result<(
     Ok(())
 }
 
+/// Writes `w`'s playlists with a track on the key, whose rows are `ids`; the lists' ids.
+fn write_lists(db: &Connection, w: &Write, ids: &[i64], uuid: &str) -> Result<HashSet<i64>> {
+    let mut named = HashSet::new();
+    for (key, members) in w.playlists {
+        let chosen: Vec<i64> = members
+            .iter()
+            .filter_map(|&i| ids.get(i).copied())
+            .collect();
+        if chosen.is_empty() {
+            continue;
+        }
+        let mut parent = 0;
+        for folder in &key.folders {
+            parent = list_id(db, folder, parent, w.now)?;
+        }
+        let list = list_id(db, &key.name, parent, w.now)?;
+        fill_list(db, list, &chosen, uuid)?;
+        named.insert(list);
+    }
+    Ok(named)
+}
+
+/// The lists holding a track that is not our export's: one from elsewhere on the key, or
+/// of another library.
+fn lists_of_others(db: &Connection, uuid: &str) -> Result<HashSet<i64>> {
+    Ok(db
+        .prepare(
+            "SELECT DISTINCT e.listId FROM PlaylistEntity e LEFT JOIN Track t \
+             ON t.id = e.trackId AND e.databaseUuid = ?1 \
+             WHERE t.path IS NULL OR substr(t.path, 1, ?2) != ?3",
+        )?
+        .query_map(params![uuid, OUR_AUDIO.len() as i64, OUR_AUDIO], |r| {
+            r.get(0)
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Removes every list but the ones `named`, those with a track that is not ours, and the
+/// folders these are in.
+fn remove_other_lists(db: &Connection, named: HashSet<i64>, uuid: &str) -> Result<()> {
+    let parents: HashMap<i64, i64> = db
+        .prepare("SELECT id, parentListId FROM Playlist")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut kept = HashSet::new();
+    for list in named.into_iter().chain(lists_of_others(db, uuid)?) {
+        let mut at = Some(list);
+        while let Some(id) = at.filter(|&id| kept.insert(id)) {
+            at = parents.get(&id).copied();
+        }
+    }
+    // One by one, so the chain of lists is mended around each.
+    for id in parents.keys().filter(|id| !kept.contains(id)) {
+        db.execute("DELETE FROM PlaylistEntity WHERE listId = ?1", [id])?;
+        db.execute("DELETE FROM Playlist WHERE id = ?1", [id])?;
+    }
+    Ok(())
+}
+
 /// Writes `w` into the library `db`, whose identity is `uuid`, in one transaction; what it
 /// did, and the covers whose rows went and whose files are no longer needed.
 pub fn write_library(db: &mut Connection, uuid: &str, w: &Write) -> Result<(Counts, Vec<Hash>)> {
@@ -313,25 +388,15 @@ pub fn write_library(db: &mut Connection, uuid: &str, w: &Write) -> Result<(Coun
         ids.push(id);
     }
     if w.replace {
-        let (removed, covers) = remove_unlisted(&tx, w)?;
+        let (removed, covers) = remove_unlisted(&tx, w, uuid)?;
         counts.removed = removed;
         unneeded = remove_unused_covers(&tx, &covers)?;
     }
-    for (key, members) in w.playlists {
-        let chosen: Vec<i64> = members
-            .iter()
-            .filter_map(|&i| ids.get(i).copied())
-            .collect();
-        if chosen.is_empty() {
-            continue;
-        }
-        let mut parent = 0;
-        for folder in &key.folders {
-            parent = list_id(&tx, folder, parent, w.now)?;
-        }
-        let list = list_id(&tx, &key.name, parent, w.now)?;
-        fill_list(&tx, list, &chosen, uuid)?;
-        counts.playlists += 1;
+    mend_list_dates(&tx)?;
+    let named = write_lists(&tx, w, &ids, uuid)?;
+    counts.playlists = named.len();
+    if w.replace {
+        remove_other_lists(&tx, named, uuid)?;
     }
     let total: i64 = tx.query_row("SELECT COUNT(*) FROM Track", [], |r| r.get(0))?;
     let touched: HashSet<i64> = ids.iter().copied().collect();

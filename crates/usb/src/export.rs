@@ -252,13 +252,7 @@ pub fn export(
         .copied()
         .filter(|i| analysed.contains(i) || !was_there.contains(i))
         .collect();
-    report.added = todo.iter().filter(|i| !was_there.contains(i)).count();
-    report.reused = todo.iter().filter(|i| decisions[i] == Change::Cues).count();
-    if options.merge && !options.refresh_existing {
-        report.kept = was_there.len();
-    } else {
-        report.replaced = todo.iter().filter(|i| was_there.contains(i)).count();
-    }
+    count_changes(&mut report, &todo, &was_there, &decisions, options);
     let listed: Vec<Listed> = on_device
         .iter()
         .map(|&i| Listed {
@@ -268,6 +262,7 @@ pub fn export(
         .collect();
     let mut artwork = place_covers(dest, before, &listed, !options.merge, &mut files, progress);
     report.errors.extend(artwork.error.take());
+    state_sample_rates(tracks, &todo, dest, &mut files);
     progress.phase("Writing the database…");
     let rows = Rows {
         tracks,
@@ -365,6 +360,39 @@ fn copy_audio(
         on_device.push(i);
     }
     (on_device, copied.hashes)
+}
+
+/// Tells `report` how many of the tracks `todo` are new, and how many replace one that
+/// `was_there`.
+fn count_changes(
+    report: &mut DeviceReport,
+    todo: &[usize],
+    was_there: &BTreeSet<usize>,
+    decisions: &BTreeMap<usize, Change>,
+    options: &Options,
+) {
+    report.added = todo.iter().filter(|i| !was_there.contains(i)).count();
+    report.reused = todo.iter().filter(|i| decisions[i] == Change::Cues).count();
+    if options.merge && !options.refresh_existing {
+        report.kept = was_there.len();
+    } else {
+        report.replaced = todo.iter().filter(|i| was_there.contains(i)).count();
+    }
+}
+
+/// Gives the tracks `todo` the sample rate their file on the key says, when it says one.
+fn state_sample_rates(
+    tracks: &mut [DeviceTrack],
+    todo: &[usize],
+    dest: &Path,
+    files: &mut CopiedFiles,
+) {
+    for &i in todo {
+        let t = &mut tracks[i];
+        if let Some(rate) = files.facts(dest, &t.device_path).rate {
+            t.sample_rate = i64::from(rate);
+        }
+    }
 }
 
 fn set_aside_unreadable(pdb: &Path) -> String {

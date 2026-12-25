@@ -31,14 +31,20 @@ const MARKER_LEN: usize = 24;
 
 /// The beats before the first one a grid starts on.
 pub const LEAD_IN_BEATS: i64 = 4;
+const BEATS_PER_BAR: f64 = 4.0;
 
 /// A constant-tempo grid over `samples` at `rate`: a marker `LEAD_IN_BEATS` before the
-/// first beat (numbered minus that), and one past the end. Empty without a tempo.
+/// track's first bar (numbered minus that), and one past the end. `first_beat_sample` may
+/// start a later bar: the bars are counted back from it, so the grid begins before the
+/// track. Empty without a tempo.
 pub fn steady_grid(rate: f64, samples: f64, bpm: f64, first_beat_sample: f64) -> Vec<Marker> {
     if bpm <= 0.0 || rate <= 0.0 || !bpm.is_finite() {
         return Vec::new();
     }
     let per_beat = rate * 60.0 / bpm;
+    let per_bar = BEATS_PER_BAR * per_beat;
+    let first_beat_sample =
+        first_beat_sample - (first_beat_sample / per_bar).floor().max(0.0) * per_bar;
     let beats_to_end = ((samples - first_beat_sample) / per_beat).ceil().max(1.0) as i64;
     let first = Marker {
         sample: first_beat_sample - LEAD_IN_BEATS as f64 * per_beat,
@@ -132,5 +138,18 @@ mod tests {
         assert!(g[1].sample >= 2_646_000.0);
         assert_eq!(i64::from(g[0].beats_to_next), g[1].beat - g[0].beat);
         assert_eq!(steady_grid(44_100.0, 1.0, 0.0, 0.0), Vec::new());
+    }
+
+    #[test]
+    fn a_late_first_beat_still_gets_a_grid_from_before_the_track_on_the_same_bars() {
+        // 22,050 samples a beat, 88,200 a bar: an anchor 2 bars and 1000 samples in.
+        let g = steady_grid(44_100.0, 2_646_000.0, 120.0, 177_400.0);
+        assert_eq!(g, steady_grid(44_100.0, 2_646_000.0, 120.0, 1000.0));
+        // Right on a bar's length: that bar's first beat is the track's first sample.
+        let g = steady_grid(44_100.0, 2_646_000.0, 120.0, 88_200.0);
+        assert_eq!((g[0].beat, g[0].sample), (-4, -88_200.0));
+        // Before the track: left where it is.
+        let g = steady_grid(44_100.0, 2_646_000.0, 120.0, -500.0);
+        assert_eq!((g[0].beat, g[0].sample), (-4, -88_700.0));
     }
 }

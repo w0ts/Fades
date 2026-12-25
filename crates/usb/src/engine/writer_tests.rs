@@ -161,6 +161,35 @@ fn the_library_holds_the_tracks_lists_in_order_grids_and_cues() {
     assert_eq!(count(&db, "SELECT COUNT(*) FROM PerformanceData"), 3);
 }
 
+/// Each list's edit date, by title.
+fn edit_dates(db: &Connection) -> Vec<(String, rusqlite::types::Value)> {
+    db.prepare("SELECT title, lastEditTime FROM Playlist ORDER BY title")
+        .expect("prep")
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .expect("query")
+        .collect::<rusqlite::Result<_>>()
+        .expect("rows")
+}
+
+#[test]
+fn lists_say_their_edit_date_as_text_and_earlier_numbers_become_text() {
+    let text = |title: &str, date: &str| (title.to_owned(), date.to_owned().into());
+    let mut db = library();
+    let lists = vec![(key(&["Gigs"], "Friday"), vec![0])];
+    write(&mut db, &[track("a")], &lists, false);
+    let now = "2023-11-14 22:13:20";
+    assert_eq!(edit_dates(&db), [text("Friday", now), text("Gigs", now)]);
+    // A key from before: the date as seconds.
+    db.execute(
+        "UPDATE Playlist SET lastEditTime = 1600000000 WHERE title = 'Gigs'",
+        [],
+    )
+    .expect("older");
+    write(&mut db, &[track("a")], &lists, false);
+    let older = "2020-09-13 12:26:40";
+    assert_eq!(edit_dates(&db), [text("Friday", now), text("Gigs", older)]);
+}
+
 #[test]
 fn writing_twice_changes_nothing_it_should_not() {
     let mut db = library();
@@ -215,7 +244,8 @@ fn replace_drops_our_tracks_no_longer_exported_and_merge_keeps_them() {
     write(&mut db, &[track("a"), track("b")], &lists, false);
     let c = write(&mut db, &[track("b")], &[], false);
     assert_eq!((c.kept, c.removed), (1, 0));
-    let c = write(&mut db, &[track("b")], &[], true);
+    let lists = vec![(key(&[], "L"), vec![0])];
+    let c = write(&mut db, &[track("b")], &lists, true);
     assert_eq!((c.kept, c.removed), (0, 1));
     assert_eq!(count(&db, "SELECT COUNT(*) FROM Track"), 1);
     assert_eq!(count(&db, "SELECT COUNT(*) FROM PerformanceData"), 1);
@@ -223,6 +253,77 @@ fn replace_drops_our_tracks_no_longer_exported_and_merge_keeps_them() {
     // The removed id is never handed out again.
     write(&mut db, &[track("a")], &[], false);
     assert!(count(&db, "SELECT MAX(id) FROM Track") > 2);
+}
+
+/// The library's list titles, in the order of their ids.
+fn all_lists(db: &Connection) -> Vec<String> {
+    db.prepare("SELECT title FROM Playlist ORDER BY id")
+        .expect("prep")
+        .query_map([], |r| r.get(0))
+        .expect("query")
+        .collect::<rusqlite::Result<_>>()
+        .expect("rows")
+}
+
+#[test]
+fn replace_drops_the_lists_no_longer_exported_and_merge_keeps_them() {
+    let mut db = library();
+    let tracks = [track("a"), track("b")];
+    let before = vec![
+        (key(&["Gigs", "2025"], "Old"), vec![0, 1]),
+        (key(&["Gigs"], "Friday"), vec![0]),
+        (key(&[], "Top"), vec![1]),
+        (key(&[], "Last"), vec![1]),
+    ];
+    write(&mut db, &tracks, &before, false);
+    let now = vec![
+        (key(&["Gigs"], "Friday"), vec![1]),
+        (key(&[], "Last"), vec![0]),
+    ];
+    write(&mut db, &tracks, &now, false);
+    let every = ["Gigs", "2025", "Old", "Friday", "Top", "Last"];
+    assert_eq!(all_lists(&db), every);
+    write(&mut db, &tracks, &now, true);
+    assert_eq!(all_lists(&db), ["Gigs", "Friday", "Last"]);
+    assert_eq!(list_titles(&db, "Friday"), ["b"]);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM PlaylistEntity"), 2);
+    // The chain closes over the list that went.
+    assert_eq!(
+        count(&db, "SELECT nextListId FROM Playlist WHERE title = 'Gigs'"),
+        count(&db, "SELECT id FROM Playlist WHERE title = 'Last'")
+    );
+}
+
+#[test]
+fn replace_keeps_a_list_with_a_track_that_is_not_ours_and_its_folders() {
+    let mut db = library();
+    let lists = vec![(key(&["Theirs"], "Mixed"), vec![0])];
+    write(&mut db, &[track("a")], &lists, false);
+    db.execute(
+        "INSERT INTO Track (path, filename, title) VALUES ('../Music/x.mp3', 'x.mp3', 'x')",
+        [],
+    )
+    .expect("track");
+    db.execute(
+        "INSERT INTO PlaylistEntity (listId, trackId, databaseUuid, nextEntityId, \
+         membershipReference) SELECT id, ?1, ?2, 0, 0 FROM Playlist WHERE title = 'Mixed'",
+        params![db.last_insert_rowid(), UUID],
+    )
+    .expect("entity");
+    write(&mut db, &[track("a")], &[], true);
+    assert_eq!(all_lists(&db), ["Theirs", "Mixed"]);
+}
+
+#[test]
+fn replace_keeps_an_entry_of_another_library_whose_number_a_track_of_ours_has() {
+    let mut db = library();
+    write(&mut db, &[track("a")], &[(key(&[], "L"), vec![0])], false);
+    db.execute("UPDATE PlaylistEntity SET databaseUuid = 'another'", [])
+        .expect("theirs");
+    let c = write(&mut db, &[track("b")], &[], true);
+    assert_eq!(c.removed, 1);
+    assert_eq!(all_lists(&db), ["L"]);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM PlaylistEntity"), 1);
 }
 
 /// Two covers and four tracks: a and b of one album, c of another, d without one.

@@ -114,6 +114,30 @@ fn a_key_is_written_then_merged() {
 }
 
 #[test]
+fn the_sample_rate_is_the_files_own() {
+    let music = tempfile::tempdir().expect("music");
+    let key = tempfile::tempdir().expect("key");
+    let wav = crate::header::tests::wav(48_000);
+    let mut tracks = vec![
+        track(music.path(), "One.wav", "A", &wav),
+        track(music.path(), "Two.mp3", "B", b"says nothing"),
+    ];
+    let (report, _) = export(
+        &mut tracks,
+        key.path(),
+        &seed::build(),
+        &set(vec![0, 1]),
+        &options(false),
+        0.0,
+        &mut Quiet,
+    );
+    assert!(report.ok(), "{:?}", report.errors);
+    let db = Database::from_file(&pdb_path(key.path())).expect("pdb");
+    let rates: Vec<u32> = db.tracks.iter().map(|t| t.sample_rate).collect();
+    assert_eq!(rates, [48_000, 44_100]);
+}
+
+#[test]
 fn file_types_by_extension() {
     assert_eq!(file_type_code("/Contents/a.MP3"), Some(1));
     assert_eq!(file_type_code("/Contents/a.aiff"), Some(0x0C));
