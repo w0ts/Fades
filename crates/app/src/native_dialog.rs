@@ -5,6 +5,8 @@
 #[cfg(not(target_os = "ios"))]
 pub(crate) use rfd::{FileDialog, MessageDialog, MessageLevel};
 
+#[cfg(any(target_os = "ios", test))]
+mod gone;
 #[cfg(target_os = "ios")]
 mod ios;
 #[cfg(target_os = "ios")]

@@ -17,10 +17,14 @@
     reason = "the picker's modern initialiser takes UTType, which another crate wraps; the key window is the app's only one"
 )]
 
+use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::time::Duration;
+
+use crate::native_dialog::gone::Watch;
 
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
@@ -79,12 +83,53 @@ define_class!(
     }
 );
 
+/// How often a picker without an answer is looked at.
+const LOOK_EVERY: Duration = Duration::from_millis(500);
+
+thread_local! {
+    /// What the last picker was shown over (main thread only).
+    static UNDER: RefCell<Option<Retained<UIViewController>>> = const { RefCell::new(None) };
+}
+
 /// Shows the picker and waits for the answer: the paths picked, none when
-/// it was cancelled or could not be shown.
+/// it was cancelled or could not be shown. The picker runs in a process of
+/// the system's: when that one fails, iOS takes the picker away and tells
+/// nobody, so the wait also ends once it is gone.
 pub fn pick(kind: Kind, multiple: bool) -> Vec<PathBuf> {
     let (answer, wait) = mpsc::channel();
     DispatchQueue::main().exec_async(move || present(&answer, kind, multiple));
-    wait.recv().unwrap_or_default()
+    let mut watch = Watch::default();
+    loop {
+        match wait.recv_timeout(LOOK_EVERY) {
+            Ok(paths) => return paths,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Vec::new(),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if watch.gone(on_screen()) {
+            log::warn!("the Files picker closed without an answer");
+            crate::toast::error(crate::i18n::tr(
+                "The Files window of iOS closed by itself. Try again, or restart the device.",
+            ));
+            return Vec::new();
+        }
+    }
+}
+
+/// Whether the last picker is still shown, asked on the main thread. What it
+/// was shown over says so: the picker itself does not (it hands its place to
+/// the system's process), and the key window is another one meanwhile.
+fn on_screen() -> bool {
+    let (say, hear) = mpsc::channel();
+    DispatchQueue::main().exec_async(move || {
+        let there = UNDER.with_borrow(|under| {
+            under
+                .as_ref()
+                .is_some_and(|under| under.presentedViewController().is_some())
+        });
+        let _ = say.send(there);
+    });
+    // The main thread is gone only when the app ends.
+    hear.recv().unwrap_or(false)
 }
 
 /// On the main thread: the view controller on top of the app's window.
@@ -121,6 +166,7 @@ fn present(answer: &mpsc::Sender<Vec<PathBuf>>, kind: Kind, multiple: bool) {
     // (a few bytes a pick).
     std::mem::forget(delegate);
     top.presentViewController_animated_completion(&picker, true, None);
+    UNDER.set(Some(top));
 }
 
 /// Starts the access to a picked URL, keeps its bookmark, gives its path.
