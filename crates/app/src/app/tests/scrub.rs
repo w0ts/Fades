@@ -7,6 +7,7 @@ use fades_control::{Action, Trigger};
 
 use super::layout::{set_row_at, themed};
 use super::{Harness, RATE, write_wav};
+use crate::features::Feature;
 
 /// Frames of one audio callback, and callbacks per UI frame (about 60 Hz).
 const CALLBACK: usize = 256;
@@ -43,12 +44,7 @@ fn playing_stems(h: &mut Harness) {
     let other = h.tracks(&["other"])[0];
     h.app.load_from_library(1, other);
     h.until_engine("deck B loads", |s| s.decks[1].loaded);
-    set_row_at(h, 0, crate::deck_view::WaveAbove::Big);
-    let deck = &mut h.app.decks[0];
-    deck.set_parts(
-        deck.parts()
-            .with_big_view(crate::deck_view::BigView::Waveform),
-    );
+    set_row_at(h, 0, crate::deck_view::BigWave::Interleaved);
     h.until("a strip above", |app| app.decks[0].strip_rect().is_some());
     play(h, 0);
     set_tempo(h);
@@ -179,7 +175,9 @@ struct Heard {
 /// Plays, then drags half a second back and forth in small moves, holds
 /// still for a second and lets go.
 fn scrub(h: &mut Harness) -> Heard {
-    let at = h.app.decks[0].strip_rect().expect("a strip above").center();
+    // Interleaved, deck A's half is the upper one.
+    let at = h.app.decks[0].strip_rect().expect("a strip above");
+    let at = at.center_top().lerp(at.center(), 0.5);
     scrub_at(h, at)
 }
 
@@ -466,23 +464,23 @@ fn a_synced_deck_dragged_on_its_overview_keeps_its_tempo_held_still() {
 // Grabbing the big waveform in the deck (no strip above) or the stem lanes
 // scrubs too; a click without a drag still seeks.
 
-/// Deck A with its stems and its big view `view` in the deck, deck B
-/// loaded; `playing` or paused.
-fn in_deck(h: &mut Harness, view: crate::deck_view::BigView, playing: bool) {
-    use crate::deck_view::{BigView, WaveAbove};
+/// Deck A with its stems, split into their lanes or (`lanes` false) with
+/// stems switched off as its one waveform, in the deck, deck B loaded;
+/// `playing` or paused.
+fn in_deck(h: &mut Harness, lanes: bool, playing: bool) {
     load_stems(h, None);
     let other = h.tracks(&["other"])[0];
     h.app.load_from_library(1, other);
     h.until_engine("deck B loads", |s| s.decks[1].loaded);
-    set_row_at(h, 0, WaveAbove::Off);
-    let deck = &mut h.app.decks[0];
-    deck.set_parts(deck.parts().with_big_view(view));
+    h.app.settings.features = h.app.settings.features.with(Feature::Stems, lanes);
+    set_row_at(h, 0, crate::deck_view::BigWave::InDeck);
     h.until("the big view in the deck", |app| {
         let deck = &app.decks[0];
         deck.strip_rect().is_none()
-            && match view {
-                BigView::StemLanes => !deck.lanes_drawn.is_empty(),
-                _ => deck.wave_drawn.is_some(),
+            && if lanes {
+                !deck.lanes_drawn.is_empty()
+            } else {
+                deck.lanes_drawn.is_empty() && deck.wave_drawn.is_some()
             }
     });
     if playing {
@@ -509,7 +507,7 @@ fn plays_on(h: &mut Harness, heard: &Heard, case: &str) {
 #[test]
 fn a_drag_on_the_waveform_in_the_deck_scrubs_and_lets_go_playing() {
     let mut h = themed("scrub-in-deck");
-    in_deck(&mut h, crate::deck_view::BigView::Waveform, true);
+    in_deck(&mut h, false, true);
     let at = h.app.decks[0].wave_drawn.expect("the close-up").center();
     let heard = scrub_at(&mut h, at);
     plays_on(&mut h, &heard, "close-up");
@@ -518,7 +516,7 @@ fn a_drag_on_the_waveform_in_the_deck_scrubs_and_lets_go_playing() {
 #[test]
 fn a_drag_on_the_stem_lanes_scrubs_and_lets_go_playing() {
     let mut h = themed("scrub-lanes");
-    in_deck(&mut h, crate::deck_view::BigView::StemLanes, true);
+    in_deck(&mut h, true, true);
     let at = h.app.decks[0].lanes_drawn[1].0.center();
     let heard = scrub_at(&mut h, at);
     plays_on(&mut h, &heard, "lanes");
@@ -527,7 +525,7 @@ fn a_drag_on_the_stem_lanes_scrubs_and_lets_go_playing() {
 #[test]
 fn a_click_on_the_waveform_in_the_deck_still_seeks_without_a_scrub() {
     let mut h = themed("click-in-deck");
-    in_deck(&mut h, crate::deck_view::BigView::Waveform, true);
+    in_deck(&mut h, false, true);
     let rect = h.app.decks[0].wave_drawn.expect("the close-up");
     let at = Pos2::new(rect.left() + 0.8 * rect.width(), rect.center().y);
     let before = seen(&mut h);
@@ -551,7 +549,7 @@ fn a_click_on_the_waveform_in_the_deck_still_seeks_without_a_scrub() {
 #[test]
 fn a_paused_deck_dragged_stays_paused_where_it_was_put() {
     let mut h = themed("scrub-paused");
-    in_deck(&mut h, crate::deck_view::BigView::Waveform, false);
+    in_deck(&mut h, false, false);
     let mut at = h.app.decks[0].wave_drawn.expect("the close-up").center();
     let from = seen(&mut h).position_s;
     frame(&mut h, vec![egui::Event::PointerMoved(at)]);

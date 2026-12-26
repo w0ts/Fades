@@ -416,7 +416,7 @@ impl App {
             deck.set_strip_height(None);
             deck.set_bottom_margin(None);
             // Every deck's big wave stands above the decks, on every screen.
-            deck.give_strip(crate::deck_view::WaveAbove::Big);
+            deck.give_strip(true);
         }
     }
 
@@ -1691,7 +1691,7 @@ impl App {
             view.set_phone_main(touch && shown.contains(&d), row);
             view.set_stems_hidden(lean);
             if lean {
-                view.give_strip(crate::deck_view::WaveAbove::Off);
+                view.give_strip(false);
             }
         }
     }
@@ -1850,7 +1850,7 @@ impl App {
 
     /// Gives `deck` its big strip on the main screen, `waves` tall.
     fn give_main_strip(&mut self, deck: usize, waves: f32) {
-        self.decks[deck].give_strip(crate::deck_view::WaveAbove::Big);
+        self.decks[deck].give_strip(true);
         self.decks[deck].set_strip_height(Some(waves));
     }
 

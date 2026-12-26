@@ -1168,7 +1168,7 @@ impl App {
     }
 
     /// As soon as one deck of a row (A/B, C/D) on display shows its big
-    /// view in a strip, the row's other deck on display does too, as tall
+    /// view in a strip, the row's other deck on display does too
     /// (`deck_view::strip::shared`); each row on its own, as each keeps
     /// its own big view. Only how the decks show: their stored
     /// sizes stay.
@@ -1188,8 +1188,8 @@ impl App {
         for lead in (0..asked.len()).step_by(2) {
             let row = lead..(lead + 2).min(asked.len());
             let given = crate::deck_view::strip::shared(&asked[row.clone()]);
-            for (deck, wave) in self.decks[row].iter_mut().zip(given) {
-                deck.give_strip(wave);
+            for (deck, given) in self.decks[row].iter_mut().zip(given) {
+                deck.give_strip(given);
             }
         }
     }
@@ -1348,7 +1348,7 @@ impl App {
         width: f32,
     ) {
         let t = theme::get(ui.ctx());
-        if let Some((a, b, h, shared)) = self.interleaved(decks) {
+        if let Some((a, b, h)) = self.interleaved(decks) {
             if below {
                 seam(ui);
             }
@@ -1362,7 +1362,7 @@ impl App {
                         self.decks[deck].strip_interleaved(
                             ui,
                             state,
-                            (whole, upper, shared),
+                            (whole, upper),
                             &mut self.outbox,
                         );
                     }
@@ -1391,13 +1391,10 @@ impl App {
         }
     }
 
-    /// The two decks of a row whose strips show as one, interleaved, its
-    /// height (as tall as both strips stacked) and how they share it: when both decks can
+    /// The two decks of a row whose strips show as one, interleaved, and its
+    /// height (as tall as both strips stacked): when both decks do
     /// ([`crate::deck_view::DeckView::interleaves`]).
-    fn interleaved(
-        &self,
-        decks: [Option<usize>; 2],
-    ) -> Option<(usize, usize, f32, crate::deck_view::Shared)> {
+    fn interleaved(&self, decks: [Option<usize>; 2]) -> Option<(usize, usize, f32)> {
         let [Some(a), Some(b)] = decks else {
             return None;
         };
@@ -1405,14 +1402,9 @@ impl App {
         if !(one.interleaves() && two.interleaves()) {
             return None;
         }
-        let shared = crate::deck_view::Shared {
-            stems: one.interleaves_stems() && two.interleaves_stems(),
-            controls: one.strip_controls() || two.strip_controls(),
-            small: one.small_strip() || two.small_strip(),
-        };
         // Two strips stacked have one border more between them.
         let height = one.parallel_strip()? + two.parallel_strip()? + theme::BORDER;
-        Some((a, b, height, shared))
+        Some((a, b, height))
     }
 
     /// What the mixer strips need to know this frame.

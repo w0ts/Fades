@@ -5,7 +5,7 @@
 
 use super::Harness;
 use crate::deck_view::heights::{self, GAP};
-use crate::deck_view::{DeckParts, DeckSize, PanelTab, WaveAbove};
+use crate::deck_view::{BigView, BigWave, DeckParts, DeckSize, PanelTab};
 use crate::mixer_layout::{self, MiniColumn};
 
 /// A harness with the app's fonts and spacing, as on screen, the big view
@@ -39,11 +39,11 @@ pub(super) fn set_row(h: &mut Harness, row: usize, size: DeckSize, panel: Option
     }
 }
 
-/// The decks of row `row` at Full, with the decks' big view at `wave`.
-pub(super) fn set_row_at(h: &mut Harness, row: usize, wave: WaveAbove) {
+/// The decks of row `row` at Full, with the big waveform `wave`.
+pub(super) fn set_row_at(h: &mut Harness, row: usize, wave: BigWave) {
     set_row(h, row, DeckSize::Full, None);
     for deck in &mut h.app.decks[2 * row..2 * row + 2] {
-        deck.set_parts(deck.parts().with_position(wave));
+        deck.set_parts(deck.parts().with_big_wave(wave));
     }
 }
 
@@ -401,7 +401,7 @@ fn one_row_with_its_strips_above_sits_right_under_the_fx_row() {
     h.until("both decks loaded", |app| {
         app.decks[0].parallel_strip().is_some() || app.decks[0].track_id().is_some()
     });
-    set_row_at(&mut h, 0, WaveAbove::Big);
+    set_row_at(&mut h, 0, BigWave::Above);
     h.until("both strips above", |app| {
         app.decks[..2].iter().all(|d| d.parallel_strip().is_some())
     });
@@ -435,17 +435,15 @@ fn one_row_with_its_strips_above_sits_right_under_the_fx_row() {
 #[test]
 fn two_decks_interleaved_above_leave_no_gap_over_the_browser() {
     let mut h = themed("layout-interleaved-above");
-    for wave in [WaveAbove::Small, WaveAbove::Big] {
-        let parts = DeckParts::default().with_position(wave);
-        h.app.settings.deck_parts = [parts; fades_engine::DECKS];
-        h.app.restore_deck_layouts();
-        for _ in 0..3 {
-            h.frame();
-        }
-        let strips = [0, 1].map(|d| h.app.decks[d].strip_rect().expect("a strip above"));
-        assert_eq!(strips[0], strips[1], "{wave:?}: one strip for both");
-        check_rows(&h, &format!("interleaved, {wave:?}"));
+    let parts = DeckParts::default().with_big_wave(BigWave::Interleaved);
+    h.app.settings.deck_parts = [parts; fades_engine::DECKS];
+    h.app.restore_deck_layouts();
+    for _ in 0..3 {
+        h.frame();
     }
+    let strips = [0, 1].map(|d| h.app.decks[d].strip_rect().expect("a strip above"));
+    assert_eq!(strips[0], strips[1], "one strip for both");
+    check_rows(&h, "interleaved");
 }
 
 #[test]
@@ -457,8 +455,8 @@ fn four_strips_above_keep_their_room_and_letters_with_one_track_loaded() {
     h.until("deck A loaded", |app| {
         app.decks[0].track_id().is_some() && !app.decks[0].is_busy()
     });
-    set_row_at(&mut h, 0, WaveAbove::Big);
-    set_row_at(&mut h, 1, WaveAbove::Big);
+    set_row_at(&mut h, 0, BigWave::Above);
+    set_row_at(&mut h, 1, BigWave::Above);
     h.frame();
     h.frame();
     let texts = frame_with_texts(&mut h);
@@ -497,8 +495,8 @@ fn only_the_row_that_puts_its_big_view_above_gets_strips() {
     h.app.settings.deck_count = 4;
     set_row(&mut h, 1, DeckSize::Full, Some(PanelTab::Cue));
     h.frame();
-    let kept = h.app.decks[2].parts().position;
-    set_row_at(&mut h, 0, WaveAbove::Big);
+    let kept = h.app.decks[2].parts().big_wave;
+    set_row_at(&mut h, 0, BigWave::Above);
     h.frame();
     h.frame();
     let texts = frame_with_texts(&mut h);
@@ -530,7 +528,7 @@ fn only_the_row_that_puts_its_big_view_above_gets_strips() {
     for d in [2, 3] {
         let deck = &h.app.decks[d];
         assert_eq!(deck.strip_rect(), None, "deck {d}: no strip");
-        assert_eq!(deck.parts().position, kept, "deck {d}: its own position");
+        assert_eq!(deck.parts().big_wave, kept, "deck {d}: its own position");
         assert_eq!(h.app.settings.deck_sizes[d], DeckSize::Advanced);
     }
 }
@@ -665,75 +663,82 @@ fn live_c_and_d_join_the_first_row_and_their_row_goes() {
     );
 }
 
+/// Decks A and B with stems at `size`, their big waveform `wave`, the
+/// strips above dragged to `height`: where deck A's stem controls are.
+fn stem_controls_at(h: &mut Harness, size: DeckSize, wave: BigWave, height: f32) -> &'static str {
+    use crate::deck_view::strip;
+    h.app.settings.strip_scales = [strip::scale_for(1, height); 2];
+    for deck in &mut h.app.decks[..2] {
+        deck.set_layout(size, deck.parts().with_big_wave(wave));
+    }
+    h.frame();
+    h.frame();
+    let what = format!("{size:?}, {wave:?}, {height}");
+    check_rows(h, &what);
+    let a = &h.app.decks[0];
+    let card = a.card_rect().expect("deck A drawn");
+    // The squares noted are the card's.
+    let squares = a.stem_squares(&h.ctx);
+    let inside = squares.iter().filter(|s| card.contains_rect(**s)).count();
+    assert_eq!(inside, squares.len(), "{what}: inside the card");
+    match (
+        a.shape().stem_column(),
+        a.stems_on_strip(),
+        a.stems_on_own_row(),
+    ) {
+        (true, false, false) if inside == 4 => "on the waveform in the deck",
+        (false, true, false) if inside == 0 && a.stem_block.is_some() => "on the strip",
+        (false, false, true) if inside == 4 => "a row in the deck",
+        places => panic!("{what}: {places:?}, {inside} in the card"),
+    }
+}
+
+/// The User, 2026-12-25: on the big waveform when it is split by stem and
+/// they fit, otherwise in the deck; a Micro deck gets a row for them when
+/// it needs one.
 #[test]
-fn the_stem_controls_go_where_picked_for_the_row_and_come_back() {
-    use crate::deck_view::{BigView, StemPlace};
+fn the_stem_controls_go_on_the_big_waveform_when_they_fit_else_in_the_deck() {
     let mut h = themed("layout-stem-place");
     let ids = h.tracks(&["a", "b"]);
     h.app.load_from_library(0, ids[0]);
     h.app.load_from_library(1, ids[1]);
     h.until("both decks loaded", |app| {
-        app.decks[..2].iter().all(|d| d.track_id().is_some())
+        app.decks[..2]
+            .iter()
+            .all(|d| d.track_id().is_some() && !d.is_busy())
     });
-    let lanes = h.app.decks[0].parts().with_big_view(BigView::StemLanes);
-    h.app.decks[0].set_layout(DeckSize::Full, lanes);
     for deck in &mut h.app.decks[..2] {
         deck.give_stems();
     }
-    h.frame();
-    h.frame();
-    assert!(
-        h.app.decks[0].shape().stem_column(),
-        "no place picked: as before"
-    );
-    // "In deck": a row under the lanes, on the row's two decks.
-    let in_deck = h.app.decks[0].parts().with_stem_place(StemPlace::InDeck);
-    h.app.decks[0].set_parts(in_deck);
-    h.frame();
-    h.frame();
-    check_rows(&h, "controls in the deck");
-    assert!(
-        h.app.settings.deck_parts[..2]
-            .iter()
-            .all(|p| p.stem_controls == Some(StemPlace::InDeck))
-    );
-    let a = &h.app.decks[0];
-    assert!(a.stems_on_own_row() && !a.shape().stem_column(), "a row");
-    assert_eq!(
-        a.shape().big_in_deck(),
-        BigView::StemLanes,
-        "the lanes stay"
-    );
-    // "In big waveform" with the big view above: on the strip's lanes.
-    let on_view = h.app.decks[0].parts().with_stem_place(StemPlace::OnBigView);
-    h.app.decks[0].set_layout(DeckSize::Full, on_view.with_position(WaveAbove::Big));
-    h.frame();
-    h.frame();
-    check_rows(&h, "controls above");
-    for d in [0, 1] {
-        let deck = &h.app.decks[d];
-        assert!(
-            deck.stems_on_strip() && !deck.stems_on_own_row(),
-            "deck {d}"
-        );
-        assert!(deck.strip_rect().is_some(), "deck {d}: its strip drawn");
-    }
-    // Saved, and read back after a restart.
-    let text = serde_json::to_string(&h.app.settings).unwrap();
-    let (saved, rejected) = crate::prefs::Settings::from_json(&text);
-    assert_eq!(rejected, Vec::<String>::new());
-    h.app.settings = saved;
-    h.app.decks = std::array::from_fn(crate::deck_view::DeckView::new);
-    h.app.restore_deck_layouts();
-    for deck in &h.app.decks[..2] {
-        assert_eq!(deck.parts().stem_controls, Some(StemPlace::OnBigView));
-        assert_eq!(deck.size(), DeckSize::Full);
-        assert_eq!(deck.parts().position, WaveAbove::Big);
+    let row = "a row in the deck";
+    for size in [
+        DeckSize::Micro,
+        DeckSize::Essential,
+        DeckSize::Full,
+        DeckSize::Advanced,
+    ] {
+        let in_deck = if size == DeckSize::Micro {
+            row
+        } else {
+            "on the waveform in the deck"
+        };
+        for (wave, height, place) in [
+            (BigWave::Off, 91.0, row),
+            (BigWave::InDeck, 91.0, in_deck),
+            (BigWave::Above, 91.0, "on the strip"),
+            (BigWave::Above, 68.0, "on the strip"),
+            (BigWave::Above, 67.0, row),
+            (BigWave::Above, 35.0, row),
+            (BigWave::Interleaved, 91.0, row),
+        ] {
+            let at = stem_controls_at(&mut h, size, wave, height);
+            assert_eq!(at, place, "{size:?}, {wave:?}, {height}");
+        }
     }
 }
 
 #[test]
-fn a_track_with_stems_on_the_waveform_shows_its_stem_controls_in_front_of_it() {
+fn a_track_with_stems_shows_its_stem_controls_in_front_of_its_lanes() {
     let mut h = themed("layout-stem-controls");
     let ids = h.tracks(&["a", "b"]);
     h.app.load_from_library(0, ids[0]);
@@ -743,10 +748,6 @@ fn a_track_with_stems_on_the_waveform_shows_its_stem_controls_in_front_of_it() {
     });
     set_row(&mut h, 0, DeckSize::Full, None);
     for deck in &mut h.app.decks[..2] {
-        deck.set_parts(
-            deck.parts()
-                .with_big_view(crate::deck_view::BigView::Waveform),
-        );
         deck.give_stems();
     }
     h.frame();
@@ -755,7 +756,7 @@ fn a_track_with_stems_on_the_waveform_shows_its_stem_controls_in_front_of_it() {
         let shape = h.app.decks[deck].shape();
         assert!(
             shape.stem_column() && !h.app.decks[deck].stems_on_own_row(),
-            "deck {deck} has its stem controls in front of the waveform"
+            "deck {deck} has its stem controls in front of its lanes"
         );
     }
     check_rows(&h, "stem controls");
@@ -902,10 +903,6 @@ fn under_the_stem_lanes_the_rows_keep_the_gap_and_the_body() {
     h.app.settings.deck_count = 2;
     set_row(&mut h, 0, DeckSize::Full, None);
     for deck in &mut h.app.decks[..2] {
-        deck.set_parts(
-            deck.parts()
-                .with_big_view(crate::deck_view::BigView::StemLanes),
-        );
         deck.give_stems();
     }
     let mut problems = Vec::new();
@@ -918,7 +915,7 @@ fn under_the_stem_lanes_the_rows_keep_the_gap_and_the_body() {
             let view = &h.app.decks[deck];
             assert_eq!(
                 view.shape().big_in_deck(),
-                crate::deck_view::BigView::StemLanes,
+                BigView::StemLanes,
                 "{what}: deck {deck} shows its lanes"
             );
             problems.extend(side_problems(&h, deck, &what));
@@ -941,10 +938,6 @@ fn adding_c_and_d_keeps_the_stem_lanes_of_a_and_b() {
     });
     set_row(&mut h, 0, DeckSize::Full, None);
     for deck in &mut h.app.decks[..2] {
-        deck.set_parts(
-            deck.parts()
-                .with_big_view(crate::deck_view::BigView::StemLanes),
-        );
         deck.give_stems();
     }
     let mut parts = Vec::new();
@@ -959,7 +952,7 @@ fn adding_c_and_d_keeps_the_stem_lanes_of_a_and_b() {
             let view = &h.app.decks[deck];
             assert_eq!(
                 view.shape().big_in_deck(),
-                crate::deck_view::BigView::StemLanes,
+                BigView::StemLanes,
                 "{what}: deck {deck} shows its lanes"
             );
             assert!(!view.stems_on_own_row(), "{what}: no row under them");
@@ -972,18 +965,12 @@ fn adding_c_and_d_keeps_the_stem_lanes_of_a_and_b() {
     );
 }
 
-/// Deck A at `size` (with B) and its big view `view`: its height, the tops
-/// of its parts (in the deck sizes the last three: the whole-track strip,
-/// the transport and the hotcue row; under a strip, all of them) and its
-/// strip above the decks.
-fn big_view_room(
-    h: &mut Harness,
-    (wave, view): (WaveAbove, crate::deck_view::BigView),
-    what: &str,
-) -> (f32, Vec<f32>, Option<f32>) {
+/// Deck A (with B) with its big waveform `wave`: its height, the tops of its
+/// parts (in the deck the last three: the whole-track strip, the transport
+/// and the hotcue row; under a strip, all of them) and its strip above the
+/// decks.
+fn big_wave_room(h: &mut Harness, wave: BigWave, what: &str) -> (f32, Vec<f32>, Option<f32>) {
     set_row_at(h, 0, wave);
-    let deck = &mut h.app.decks[0];
-    deck.set_parts(deck.parts().with_big_view(view));
     h.frame();
     h.frame();
     check_rows(h, what);
@@ -992,7 +979,7 @@ fn big_view_room(
         .iter()
         .find_map(|&(d, rect, _)| rect.filter(|_| d == 0))
         .expect("deck A drawn");
-    let parts = if wave == WaveAbove::Off {
+    let parts = if wave == BigWave::InDeck {
         3
     } else {
         usize::MAX
@@ -1011,9 +998,7 @@ fn last_tops(h: &Harness, deck: usize, n: usize) -> Vec<f32> {
 }
 
 #[test]
-fn the_waveform_and_the_stem_lanes_take_the_same_room() {
-    use crate::deck_view::BigView;
-
+fn a_deck_keeps_its_room_when_its_stems_arrive() {
     let mut h = themed("layout-big-view-room");
     let ids = h.tracks(&["a", "b"]);
     h.app.load_from_library(0, ids[0]);
@@ -1024,58 +1009,23 @@ fn the_waveform_and_the_stem_lanes_take_the_same_room() {
             .all(|d| d.track_id().is_some() && !d.is_busy())
     });
     h.until_engine("the engine has A", |s| s.decks[0].loaded);
-    let b = &mut h.app.decks[1];
-    b.set_parts(b.parts().with_big_view(BigView::Waveform));
     // A's stems are separated as it plays; without a model none arrive.
     let ctx = h.ctx.clone();
     h.app.start_live_stems(0, &ctx);
     h.until("the job ends without a model", |app| {
         app.browser.stem_jobs().live_growing(0).is_none()
     });
-    let sizes = [WaveAbove::Off, WaveAbove::Big];
-    let wave = sizes.map(|size| {
-        let room = big_view_room(&mut h, (size, BigView::Waveform), "waveform");
-        let shape = h.app.decks[0].shape();
-        // In front of the waveform in the deck; under a strip, a row (no
-        // place picked: where they always went).
-        let placed = if size == WaveAbove::Off {
-            shape.stem_column()
-        } else {
-            h.app.decks[0].stems_on_own_row()
-        };
-        assert!(placed, "{size:?}");
-        room
-    });
-    let waiting = sizes.map(|size| {
-        let room = big_view_room(&mut h, (size, BigView::StemLanes), "stems to come");
-        assert!(
-            !h.app.decks[0].lanes_ready(),
-            "{size:?}: the track's waveform"
-        );
-        room
-    });
+    let places = [BigWave::InDeck, BigWave::Above, BigWave::Interleaved];
+    let waiting = places.map(|wave| big_wave_room(&mut h, wave, "stems to come"));
+    assert!(!h.app.decks[0].lanes_ready(), "the track's waveform");
     separate_all(h.app.decks[0].growing().expect("stems to come"));
-    let lanes = sizes.map(|size| {
-        let room = big_view_room(&mut h, (size, BigView::StemLanes), "lanes");
-        assert!(h.app.decks[0].lanes_ready(), "{size:?}: the lanes");
-        room
-    });
-    for n in 0..sizes.len() {
-        let size = sizes[n];
-        assert_eq!(
-            wave[n], waiting[n],
-            "{size:?}: the waveform, the lanes to come"
-        );
-        assert_eq!(wave[n], lanes[n], "{size:?}: the waveform and the lanes");
-    }
-    assert_eq!(wave[1].2, Some(91.0), "the big strip keeps its height");
-    big_view_room(
-        &mut h,
-        (WaveAbove::Off, BigView::Waveform),
-        "waveform again",
-    );
+    let there = places.map(|wave| big_wave_room(&mut h, wave, "stems there"));
+    assert!(h.app.decks[0].lanes_ready(), "the lanes");
+    assert_eq!(waiting, there);
+    assert_eq!(there[1].2, Some(91.0), "the strip keeps its height");
+    let in_deck = big_wave_room(&mut h, BigWave::InDeck, "in the deck again");
     assert_eq!(
-        wave[0].1,
+        in_deck.1,
         last_tops(&h, 1, 3),
         "B, without stems, has its parts at the same heights"
     );
@@ -1202,7 +1152,6 @@ fn adding_c_and_d_keeps_every_part_of_a_and_b() {
     // and as wide, the mixer too; only the heights may change. Full decks
     // with stem lanes, A empty and B with stems; then A and B with a panel
     // open and no big view, which leaves the mixer the deciding part.
-    use crate::deck_view::BigView;
     let mut problems = Vec::new();
     for (lanes, crossfader) in [(true, false), (true, true), (false, true)] {
         let mut h = themed("layout-every-part-four-decks");
@@ -1218,15 +1167,15 @@ fn adding_c_and_d_keeps_every_part_of_a_and_b() {
         });
         h.app.settings.show_crossfader = crossfader;
         let (panel, view) = if lanes {
-            (None, BigView::StemLanes)
+            (None, BigWave::InDeck)
         } else {
-            (Some(PanelTab::Move), BigView::Off)
+            (Some(PanelTab::Move), BigWave::Off)
         };
         for row in 0..2 {
             set_row(&mut h, row, DeckSize::Full, panel);
         }
         for deck in &mut h.app.decks {
-            deck.set_parts(deck.parts().with_big_view(view));
+            deck.set_parts(deck.parts().with_big_wave(view));
         }
         if lanes {
             h.app.decks[1].give_stems();
@@ -1328,13 +1277,11 @@ fn stem_column_of_b(h: &Harness, what: &str) -> f32 {
 #[test]
 fn the_stem_controls_stay_in_the_big_view_with_two_and_four_decks() {
     // Deck B with stems shows their controls in a column at the left of
-    // its big view, the waveform or the lanes, while the stems are
+    // its big view, while the stems are
     // separated and once they are all there, with two decks and four, in
     // a wide window and an ordinary one: never on a row of their own. The
     // column keeps its place in every case; every part and control keeps
     // its place across, with two decks and four and as the stems arrive.
-    use crate::deck_view::BigView;
-
     let mut h = themed("layout-stem-column");
     let ids = h.tracks(&["a", "b"]);
     h.app.load_from_library(1, ids[1]);
@@ -1353,48 +1300,42 @@ fn the_stem_controls_stay_in_the_big_view_with_two_and_four_decks() {
     });
     let mut problems = Vec::new();
     let mut column: Option<f32> = None;
-    // Per view and screen, with two decks and four: B while the stems come.
+    // Per screen, with two decks and four: B while the stems come.
     let mut coming: Vec<Vec<Across>> = Vec::new();
     for separated in [false, true] {
         if separated {
             separate_all(h.app.decks[1].growing().expect("stems to come"));
         }
-        let mut case = 0;
-        for view in [BigView::Waveform, BigView::StemLanes] {
-            let b = &mut h.app.decks[1];
-            b.set_parts(b.parts().with_big_view(view));
-            for screen in [(2576.0, 1105.0), (1500.0, 860.0)] {
-                h.screen = eframe::egui::vec2(screen.0, screen.1);
-                let mut seen = Vec::new();
-                for count in [2, 4] {
-                    h.app.settings.deck_count = count;
-                    h.frame();
-                    h.frame();
-                    let texts = frame_with_texts(&mut h);
-                    let what =
-                        format!("{view:?}, {screen:?}, {count} decks, separated {separated}");
-                    assert_eq!(h.app.decks[1].lanes_ready(), separated, "{what}");
-                    let left = stem_column_of_b(&h, &what);
-                    let first = *column.get_or_insert(left);
-                    if (first - left).abs() > NEAR {
-                        problems.push(format!("{what}: the column at {left}, first at {first}"));
-                    }
-                    seen.push(across(&h, 1, &texts));
+        let screens = [(2576.0, 1105.0), (1500.0, 860.0)];
+        for (case, screen) in screens.into_iter().enumerate() {
+            h.screen = eframe::egui::vec2(screen.0, screen.1);
+            let mut seen = Vec::new();
+            for count in [2, 4] {
+                h.app.settings.deck_count = count;
+                h.frame();
+                h.frame();
+                let texts = frame_with_texts(&mut h);
+                let what = format!("{screen:?}, {count} decks, separated {separated}");
+                assert_eq!(h.app.decks[1].lanes_ready(), separated, "{what}");
+                let left = stem_column_of_b(&h, &what);
+                let first = *column.get_or_insert(left);
+                if (first - left).abs() > NEAR {
+                    problems.push(format!("{what}: the column at {left}, first at {first}"));
                 }
-                let what = format!("{view:?}, {screen:?}, separated {separated}");
-                problems.extend(across_problems(&seen[0], &seen[1], &what));
-                if separated {
-                    for (n, (before, after)) in coming[case].iter().zip(&seen).enumerate() {
-                        let what = format!("{what}, count {}: stems coming -> there", 2 * (n + 1));
-                        // Nothing moves: the waveform stays, and the lanes
-                        // take the one waveform's place under the same
-                        // mouse area.
-                        problems.extend(across_problems(before, after, &what));
-                    }
-                } else {
-                    coming.push(seen);
+                seen.push(across(&h, 1, &texts));
+            }
+            let what = format!("{screen:?}, separated {separated}");
+            problems.extend(across_problems(&seen[0], &seen[1], &what));
+            if separated {
+                for (n, (before, after)) in coming[case].iter().zip(&seen).enumerate() {
+                    let what = format!("{what}, count {}: stems coming -> there", 2 * (n + 1));
+                    // Nothing moves: the waveform stays, and the lanes
+                    // take the one waveform's place under the same
+                    // mouse area.
+                    problems.extend(across_problems(before, after, &what));
                 }
-                case += 1;
+            } else {
+                coming.push(seen);
             }
         }
     }
@@ -1406,62 +1347,56 @@ fn real_time_stems_keep_the_waveform_where_it_is_from_the_load_on() {
     // A track whose stems will be separated as it plays shows the column of
     // their controls (greyed) from the first frame that shows the track:
     // the waveform keeps its place and width before and after the stems
-    // arrive, with the waveform as the big view and the lanes, two decks
-    // and four. A model file that does not verify: the separation starts
+    // arrive, with two decks and four. A model file that does not verify: the separation starts
     // under the app's own rule, and its job then ends.
-    use crate::deck_view::BigView;
-    for view in [BigView::Waveform, BigView::StemLanes] {
-        for count in [2, 4] {
-            let what = format!("{view:?}, {count} decks");
-            let mut h = themed("layout-stems-coming");
-            let model = h.dir.join("model.onnx");
-            std::fs::write(&model, b"not a model").expect("write the model stand-in");
-            *h.app.browser.stem_jobs_mut() = crate::stem_jobs::StemJobs::new(model);
-            h.app.settings.realtime_stems = true;
-            h.app.settings.deck_count = count;
-            h.screen = eframe::egui::vec2(2576.0, 1105.0);
-            for row in 0..2 {
-                set_row(&mut h, row, DeckSize::Full, None);
-            }
-            let b = &mut h.app.decks[1];
-            b.set_parts(b.parts().with_big_view(view));
-            let ids = h.tracks(&["a", "b"]);
-            h.app.load_from_library(1, ids[1]);
-            assert!(h.app.decks[1].stems_coming, "{what}: stems will come");
-            let mut drawn = Vec::new();
-            let start = std::time::Instant::now();
-            // Until the stems are there and their job has ended, and a
-            // frame more.
-            loop {
-                let attached = h.app.decks[1].growing().is_some();
-                let ended = h.app.browser.stem_jobs().live_growing(1).is_none();
-                h.frame();
-                let b = &h.app.decks[1];
-                assert!(
-                    b.shape().stem_column(),
-                    "{what}: the column from the load on"
-                );
-                let wave = b.wave_drawn.expect("the waveform drawn");
-                let shown = b.track_id().is_some();
-                drawn.push((attached, shown, wave.left(), wave.width()));
-                if attached && ended {
-                    break;
-                }
-                assert!(
-                    start.elapsed() < super::WAIT,
-                    "{what}: timed out waiting for the stems"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            assert!(
-                drawn.iter().any(|d| !d.0 && d.1) && drawn.iter().any(|d| d.0),
-                "{what}: frames showing the track before the stems, and after: {drawn:?}"
-            );
-            let first = drawn[0];
-            assert!(
-                drawn.iter().all(|d| (d.2, d.3) == (first.2, first.3)),
-                "{what}: the waveform moved: {drawn:?}"
-            );
+    for count in [2, 4] {
+        let what = format!("{count} decks");
+        let mut h = themed("layout-stems-coming");
+        let model = h.dir.join("model.onnx");
+        std::fs::write(&model, b"not a model").expect("write the model stand-in");
+        *h.app.browser.stem_jobs_mut() = crate::stem_jobs::StemJobs::new(model);
+        h.app.settings.realtime_stems = true;
+        h.app.settings.deck_count = count;
+        h.screen = eframe::egui::vec2(2576.0, 1105.0);
+        for row in 0..2 {
+            set_row(&mut h, row, DeckSize::Full, None);
         }
+        let ids = h.tracks(&["a", "b"]);
+        h.app.load_from_library(1, ids[1]);
+        assert!(h.app.decks[1].stems_coming, "{what}: stems will come");
+        let mut drawn = Vec::new();
+        let start = std::time::Instant::now();
+        // Until the stems are there and their job has ended, and a
+        // frame more.
+        loop {
+            let attached = h.app.decks[1].growing().is_some();
+            let ended = h.app.browser.stem_jobs().live_growing(1).is_none();
+            h.frame();
+            let b = &h.app.decks[1];
+            assert!(
+                b.shape().stem_column(),
+                "{what}: the column from the load on"
+            );
+            let wave = b.wave_drawn.expect("the waveform drawn");
+            let shown = b.track_id().is_some();
+            drawn.push((attached, shown, wave.left(), wave.width()));
+            if attached && ended {
+                break;
+            }
+            assert!(
+                start.elapsed() < super::WAIT,
+                "{what}: timed out waiting for the stems"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            drawn.iter().any(|d| !d.0 && d.1) && drawn.iter().any(|d| d.0),
+            "{what}: frames showing the track before the stems, and after: {drawn:?}"
+        );
+        let first = drawn[0];
+        assert!(
+            drawn.iter().all(|d| (d.2, d.3) == (first.2, first.3)),
+            "{what}: the waveform moved: {drawn:?}"
+        );
     }
 }

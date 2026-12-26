@@ -19,7 +19,7 @@ use fades_engine::{Command, DeckCommand, SyncCommand};
 use super::layout::themed;
 use super::section_lanes::{cut, picture};
 use super::{Harness, RATE};
-use crate::deck_view::{BigView, StemPlace, WaveAbove};
+use crate::deck_view::BigWave;
 use crate::dn2::Runtime;
 use crate::live_input::{DeckInput, LiveView};
 use crate::status::DeckType;
@@ -158,11 +158,7 @@ fn playing_box(h: &mut Harness) {
     h.app.dn2 = Runtime::detached(true);
     let state = h.app.engine_state();
     h.app.set_deck_type(0, DeckType::Overbridge, &state);
-    let parts = h.app.decks[0]
-        .parts()
-        .with_position(WaveAbove::Off)
-        .with_big_view(BigView::Waveform)
-        .with_stem_place(StemPlace::InDeck);
+    let parts = h.app.decks[0].parts().with_big_wave(BigWave::InDeck);
     h.app.decks[0].set_parts(parts);
     h.frame();
     h.app.dn2.set_wishes(0, true);

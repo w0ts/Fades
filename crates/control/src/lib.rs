@@ -409,12 +409,9 @@ pub enum Action {
     /// The next saved layout (after the one on screen, the first again
     /// after the last).
     LayoutNext,
-    /// The decks' shared big view in the deck or big above the decks (from
-    /// small above or hidden: big above).
+    /// The decks' shared big view in the deck or above the decks, there as
+    /// last picked (from hidden: above).
     BigViewPosition,
-    /// The stem lanes of the decks' shared big view on or off (off: the
-    /// waveform).
-    StemLanesToggle,
     /// The two decks of a row interleaved in one strip above the decks, or
     /// each in its own.
     InterleaveToggle,
@@ -1124,8 +1121,7 @@ impl Action {
             Self::WaveZoom { zoom_in: true } => "Waveform Zoom In".into(),
             Self::WaveZoom { zoom_in: false } => "Waveform Zoom Out".into(),
             Self::LayoutNext => "Layout Next".into(),
-            Self::BigViewPosition => "Big View: In Deck / Big".into(),
-            Self::StemLanesToggle => "Big View: Stem Lanes / Waveform".into(),
+            Self::BigViewPosition => "Big View: In Deck / Above Decks".into(),
             Self::InterleaveToggle => "Big View: Interleaved On / Off".into(),
             Self::FxRowToggle => "Show / Hide FX Units".into(),
             Self::LoadSelected { deck } => format!("Load Selected → {}", d(deck)),

@@ -18,7 +18,7 @@ use super::section_lanes::picture;
 use crate::background_jobs::JobKind;
 use crate::browser::TreeNode;
 use crate::columns::ColumnLayout;
-use crate::deck_view::{BigView, StemPlace, WaveAbove};
+use crate::deck_view::BigWave;
 
 /// The tracks on decks A and B, and where each one plays, in seconds.
 const DECKS: [(&str, f64); 2] = [("Night Signals", 209.8), ("Violet Static", 60.0)];
@@ -101,12 +101,7 @@ fn look(h: &mut Harness) {
         .browser
         .set_columns(&serde_json::from_str::<ColumnLayout>(COLUMNS).unwrap());
     for deck in &mut h.app.decks[..2] {
-        let parts = deck.parts().with_big_view(BigView::Waveform);
-        let parts = parts
-            .with_position(WaveAbove::Big)
-            .with_paired_lanes(true)
-            .with_stem_place(StemPlace::InDeck);
-        deck.set_parts(parts);
+        deck.set_parts(deck.parts().with_big_wave(BigWave::Interleaved));
     }
 }
 

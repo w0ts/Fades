@@ -7,14 +7,10 @@ use fades_control::{Action, Trigger};
 
 use super::layout::themed;
 use super::{Harness, RATE, write_wav};
-use crate::deck_view::{BigView, DeckSize, WaveAbove};
+use crate::deck_view::{BigWave, DeckSize};
 
 /// Every big waveform: the close-up in the deck, the stem lanes, the strip.
-const VIEWS: [(WaveAbove, BigView); 3] = [
-    (WaveAbove::Off, BigView::Waveform),
-    (WaveAbove::Off, BigView::StemLanes),
-    (WaveAbove::Big, BigView::Waveform),
-];
+const WAVES: [BigWave; 3] = [BigWave::InDeck, BigWave::Above, BigWave::Interleaved];
 
 /// A frame with `events`, through the app's input hook as eframe runs it.
 fn frame(h: &mut Harness, events: Vec<Event>) {
@@ -61,8 +57,8 @@ fn both(phase: TouchPhase, at: [Pos2; 2]) -> Vec<Event> {
     [finger(1, phase, at[0]), finger(2, phase, at[1])].concat()
 }
 
-/// Deck A playing, its big view `view` at `wave`, and the view's middle.
-fn playing(name: &str, wave: WaveAbove, view: BigView) -> (Harness, Pos2) {
+/// Deck A playing, its big waveform `wave`, and its middle.
+fn playing(name: &str, wave: BigWave) -> (Harness, Pos2) {
     let mut h = themed(name);
     // Longer than the fingers move: the track's end would stop the deck.
     let silence = vec![0i16; 2 * 10 * RATE as usize];
@@ -74,7 +70,7 @@ fn playing(name: &str, wave: WaveAbove, view: BigView) -> (Harness, Pos2) {
     });
     h.until_engine("the engine has A", |s| s.decks[0].loaded);
     let a = &mut h.app.decks[0];
-    let parts = a.parts().with_big_view(view).with_position(wave);
+    let parts = a.parts().with_big_wave(wave);
     a.set_layout(DeckSize::Full, parts);
     let state = h.app.engine_state();
     h.app
@@ -85,10 +81,16 @@ fn playing(name: &str, wave: WaveAbove, view: BigView) -> (Harness, Pos2) {
     frame(&mut h, Vec::new());
     let a = &h.app.decks[0];
     let area = match wave {
-        WaveAbove::Off => a.wave_drawn,
+        BigWave::InDeck => a.wave_drawn,
         _ => a.strip_rect(),
     };
-    let middle = area.expect("a big view").center();
+    let area = area.expect("a big view");
+    let middle = if wave == BigWave::Interleaved {
+        // Deck A's half is the upper one.
+        area.center_top().lerp(area.center(), 0.5)
+    } else {
+        area.center()
+    };
     (h, middle)
 }
 
@@ -107,10 +109,10 @@ fn gained(h: &mut Harness, frames: Vec<Vec<Event>>) -> f64 {
 
 #[test]
 fn two_fingers_zoom_every_big_waveform_without_moving_the_track() {
-    for (wave, view) in VIEWS {
-        let (mut h, at) = playing("two-fingers-zoom", wave, view);
+    for wave in WAVES {
+        let (mut h, at) = playing("two-fingers-zoom", wave);
         let zoom = |h: &Harness| match wave {
-            WaveAbove::Off => h.app.settings.wave_zoom_s,
+            BigWave::InDeck => h.app.settings.wave_zoom_s,
             _ => h.app.settings.strip_zoom_s,
         };
         let pair = |by: f32| [at - vec2(by, 0.0), at + vec2(by, 0.0)];
@@ -125,8 +127,8 @@ fn two_fingers_zoom_every_big_waveform_without_moving_the_track() {
         frames.extend([Vec::new(), Vec::new()]);
         let gained = gained(&mut h, frames);
         let closer = zoom(&h);
-        assert!(closer < before * 0.75, "{wave:?}, {view:?}: {closer}");
-        assert!(gained.abs() < 0.02, "{wave:?}, {view:?}: moved {gained} s");
+        assert!(closer < before * 0.75, "{wave:?}: {closer}");
+        assert!(gained.abs() < 0.02, "{wave:?}: moved {gained} s");
         assert!(h.app.engine_state().decks[0].playing);
     }
 }
@@ -143,18 +145,18 @@ fn slid(at: Pos2, way: f32) -> Vec<Vec<Event>> {
 
 #[test]
 fn one_finger_slid_sideways_bends_the_playing_deck() {
-    for (wave, view) in VIEWS {
-        let (mut h, at) = playing("one-finger-slide", wave, view);
+    for wave in WAVES {
+        let (mut h, at) = playing("one-finger-slide", wave);
         let zoom = h.app.settings.wave_zoom_s;
         let ahead = gained(&mut h, slid(at, 1.0));
         assert!(
             (0.01..0.05).contains(&ahead),
-            "{wave:?}, {view:?}: right, faster: {ahead} s"
+            "{wave:?}: right, faster: {ahead} s"
         );
         let behind = gained(&mut h, slid(at, -1.0));
         assert!(
             (-0.05..-0.01).contains(&behind),
-            "{wave:?}, {view:?}: left, slower: {behind} s"
+            "{wave:?}: left, slower: {behind} s"
         );
         assert_eq!(h.app.settings.wave_zoom_s, zoom);
     }
@@ -162,7 +164,7 @@ fn one_finger_slid_sideways_bends_the_playing_deck() {
 
 #[test]
 fn one_finger_moves_a_stopped_deck() {
-    let (mut h, at) = playing("one-finger-stopped", WaveAbove::Off, BigView::Waveform);
+    let (mut h, at) = playing("one-finger-stopped", BigWave::InDeck);
     let state = h.app.engine_state();
     h.app
         .execute(Action::PlayPause { deck: 0 }, Trigger::Press, &state);
@@ -185,8 +187,8 @@ fn one_finger_moves_a_stopped_deck() {
 
 #[test]
 fn two_fingers_slid_sideways_hold_the_track_and_move_it() {
-    for (wave, view) in VIEWS {
-        let (mut h, at) = playing("two-fingers-hold", wave, view);
+    for wave in WAVES {
+        let (mut h, at) = playing("two-fingers-hold", wave);
         let zoom = h.app.settings.wave_zoom_s;
         let pair = |x: f32| [at + vec2(x - 40.0, 0.0), at + vec2(x + 40.0, 0.0)];
         frame(&mut h, both(TouchPhase::Start, pair(0.0)));
@@ -197,7 +199,7 @@ fn two_fingers_slid_sideways_hold_the_track_and_move_it() {
             frame(&mut h, Vec::new());
         }
         let held = h.app.engine_state().decks[0];
-        assert!(held.scratching, "{wave:?}, {view:?}: held");
+        assert!(held.scratching, "{wave:?}: held");
         // Further left: on in the track, while still held.
         for i in 6..20u8 {
             frame(&mut h, both(TouchPhase::Move, pair(-4.0 * f32::from(i))));
@@ -206,10 +208,10 @@ fn two_fingers_slid_sideways_hold_the_track_and_move_it() {
             frame(&mut h, Vec::new());
         }
         let moved = h.app.engine_state().decks[0];
-        assert!(moved.scratching, "{wave:?}, {view:?}: held still");
+        assert!(moved.scratching, "{wave:?}: held still");
         assert!(
             moved.position_s > held.position_s + 0.05,
-            "{wave:?}, {view:?}: {} -> {}",
+            "{wave:?}: {} -> {}",
             held.position_s,
             moved.position_s
         );
@@ -227,7 +229,7 @@ fn two_fingers_slid_sideways_hold_the_track_and_move_it() {
 
 #[test]
 fn a_tap_still_searches() {
-    let (mut h, at) = playing("one-finger-tap", WaveAbove::Off, BigView::Waveform);
+    let (mut h, at) = playing("one-finger-tap", BigWave::InDeck);
     let to = pos2(at.x + 60.0, at.y);
     let before = h.app.engine_state().decks[0].position_s;
     frame(&mut h, finger(1, TouchPhase::Start, to));

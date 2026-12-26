@@ -9,7 +9,7 @@ use fades_control::Action;
 use super::Harness;
 use super::cues::frame_with;
 use super::learn_mode::{controls, learning};
-use crate::deck_view::{BigView, DeckSize, StemPlace, WaveAbove};
+use crate::deck_view::{BigWave, DeckSize};
 
 /// Four decks with stems, both rows' lanes above the decks with their
 /// controls there, learn mode on (it names every control where it is drawn). `name`
@@ -24,11 +24,7 @@ fn four_decks_with_lanes_above(name: &str) -> Harness {
     h.until("the four decks loaded", |app| {
         app.decks.iter().all(|d| d.track_id().is_some())
     });
-    let parts = h.app.decks[0]
-        .parts()
-        .with_big_view(BigView::StemLanes)
-        .with_stem_place(StemPlace::OnBigView)
-        .with_position(WaveAbove::Big);
+    let parts = h.app.decks[0].parts().with_big_wave(BigWave::Above);
     // Each row keeps its own big view: both rows put theirs above.
     for lead in [0, 2] {
         h.app.decks[lead].set_layout(DeckSize::Full, parts);

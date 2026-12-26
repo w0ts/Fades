@@ -314,10 +314,10 @@ impl DeckView {
     ) {
         // With a strip above the decks (its size's or the layout's) this
         // is that strip; otherwise, the deck's own close-up.
-        let kind = if self.strip_wave() == super::WaveAbove::Off {
-            ZoomKind::Deck
-        } else {
+        let kind = if self.shape().kind.above() {
             ZoomKind::Strip
+        } else {
+            ZoomKind::Deck
         };
         let width = ui.available_width();
         let (rect, response) = ui.allocate_exact_size(vec2(width, height), zoom_sense());
@@ -479,21 +479,6 @@ impl DeckView {
         let section = self.section_marks(ui, (sides.sections, window), shown, out);
         slip_marker(&painter, rect, window, state, 3.0, &t);
         section.or(cue)
-    }
-
-    /// The marks of [`Self::big_marks`] that are only lines, without the
-    /// bar numbers, tags or clicks: for a second place showing the same
-    /// seconds (the other halves of the decks' stems interleaved).
-    pub(super) fn plain_marks(
-        &self,
-        painter: &egui::Painter,
-        (rect, window): (Rect, (f64, f64)),
-        state: &DeckState,
-    ) {
-        let t = theme::get(painter.ctx());
-        self.under_marks(painter, (rect, window), state);
-        Self::cue_marker(painter, rect, window, state, &t);
-        slip_marker(painter, rect, window, state, 3.0, &t);
     }
 
     /// The loop, the mix marks and the beat grid: over the waveform, which

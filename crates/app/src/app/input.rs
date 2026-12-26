@@ -824,7 +824,6 @@ impl App {
             }
             Action::LayoutNext if pressed => self.next_layout(),
             Action::BigViewPosition if pressed => self.toggle_big_view_position(),
-            Action::StemLanesToggle if pressed => self.toggle_stem_lanes(),
             // With two decks, channels C and D have no strip to switch.
             Action::StemKnobs { channel } if pressed && channel < self.settings.deck_count => {
                 self.mixer.switch_stem_knobs(channel);

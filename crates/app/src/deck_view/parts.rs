@@ -4,9 +4,9 @@
 use eframe::egui::{Pos2, Rangef, Rect, pos2};
 use serde::{Deserialize, Serialize};
 
-use super::big_view::{BigView, StemPlace};
+use super::big_view::BigWave;
 use super::readouts::{Readout, Readouts};
-use super::{DeckSize, PanelTab, WaveAbove};
+use super::{DeckSize, PanelTab};
 use crate::prefs::Settings;
 use crate::status::DeckType;
 use crate::waveform::{WaveMode, WavePalette};
@@ -17,20 +17,11 @@ use crate::waveform::{WaveMode, WavePalette};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "SavedParts")]
 pub struct DeckParts {
-    pub big_view: BigView,
-    /// The two decks of a row in one strip above the decks, interleaved:
-    /// the first deck's waveform as a half wave above a line, the second
-    /// deck's below; with both decks' stem lanes, a line per stem.
-    pub paired_lanes: bool,
-    /// Where the stems' controls go; none in parts saved before they had
-    /// a place of their own ([`Self::stem_place`]).
-    pub stem_controls: Option<StemPlace>,
-    /// Where the big view is, whatever the deck's size: in the deck, or
-    /// above the decks small or big (`big_view::position_shows`).
-    pub position: WaveAbove,
-    /// The strip above the decks last picked, small or big: where the Big
-    /// View position action takes the big view out of the deck.
-    pub above_size: WaveAbove,
+    /// The big waveform: hidden, in the deck, or above the decks.
+    pub big_wave: BigWave,
+    /// The strip above the decks last picked, per deck or interleaved: what
+    /// comes back from the deck or from hidden.
+    pub last_above: BigWave,
     /// The panel the advanced sizes open under the deck.
     pub panel: PanelTab,
     /// The header's readouts.
@@ -40,11 +31,8 @@ pub struct DeckParts {
 impl Default for DeckParts {
     fn default() -> Self {
         Self {
-            big_view: BigView::default(),
-            paired_lanes: true,
-            stem_controls: None,
-            position: WaveAbove::Big,
-            above_size: WaveAbove::Big,
+            big_wave: BigWave::Interleaved,
+            last_above: BigWave::Interleaved,
             panel: PanelTab::Cue,
             readouts: Readouts::default(),
         }
@@ -64,44 +52,70 @@ pub fn by_row<T: Copy, const N: usize>(per_deck: [T; N]) -> [T; N] {
     std::array::from_fn(|d| per_deck[row_lead(d)])
 }
 
-/// The parts as saved, by this version or an earlier one (`close_up` and
-/// `stem_lanes` were two switches before `big_view`; `loop_controls`, now
-/// always shown, is read and left). Parts saved before `position` had it
-/// in the size (`big_view::split` reads it from there). A part that was
-/// not saved yet keeps the look it had then: the big view in the deck, the
-/// two decks apart.
+/// The parts as saved, by this version or an earlier one: before
+/// `big_wave`, its look (`big_view`, and before that the two switches
+/// `close_up` and `stem_lanes`), its place (`position`) and the
+/// interleaving (`paired_lanes`) were apart. Parts saved before `position`
+/// had it in the size (`big_view::split` reads it from there). A part that
+/// was not saved yet keeps the look it had then: the big waveform in the
+/// deck, the two decks apart.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct SavedParts {
-    big_view: Option<BigView>,
+    big_wave: Option<BigWave>,
+    last_above: Option<BigWave>,
+    big_view: Option<SavedView>,
     paired_lanes: Option<bool>,
-    stem_controls: Option<StemPlace>,
-    position: Option<WaveAbove>,
-    above_size: Option<WaveAbove>,
+    position: Option<SavedPosition>,
     close_up: Option<bool>,
     stem_lanes: Option<bool>,
     panel: Option<PanelTab>,
     readouts: Option<Readouts>,
 }
 
+/// The big view's look as saved before `big_wave`.
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+enum SavedView {
+    Waveform,
+    StemLanes,
+    Off,
+}
+
+/// The big view's place as saved before `big_wave`.
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+enum SavedPosition {
+    Off,
+    Small,
+    Big,
+}
+
+impl SavedParts {
+    /// Whether the big waveform was hidden: by its look, or, before it had
+    /// one, with both its switches off.
+    fn hidden(&self) -> bool {
+        self.big_view.map_or(
+            self.close_up == Some(false) && self.stem_lanes == Some(false),
+            |view| view == SavedView::Off,
+        )
+    }
+}
+
 impl From<SavedParts> for DeckParts {
     fn from(saved: SavedParts) -> Self {
         let d = Self::default();
-        let earlier = (saved.close_up.is_some() || saved.stem_lanes.is_some()).then(|| {
-            BigView::of_switches(
-                saved.close_up.unwrap_or(true),
-                saved.stem_lanes.unwrap_or(true),
-            )
-        });
+        let above = if saved.paired_lanes == Some(true) {
+            BigWave::Interleaved
+        } else {
+            BigWave::Above
+        };
+        let earlier = match saved.position {
+            _ if saved.hidden() => BigWave::Off,
+            None | Some(SavedPosition::Off) => BigWave::InDeck,
+            Some(SavedPosition::Small | SavedPosition::Big) => above,
+        };
         Self {
-            big_view: saved.big_view.or(earlier).unwrap_or(d.big_view),
-            paired_lanes: saved.paired_lanes.unwrap_or(false),
-            stem_controls: saved.stem_controls.or(d.stem_controls),
-            position: saved.position.unwrap_or(WaveAbove::Off),
-            above_size: saved
-                .above_size
-                .filter(|&w| w != WaveAbove::Off)
-                .unwrap_or(d.above_size),
+            big_wave: saved.big_wave.unwrap_or(earlier),
+            last_above: saved.last_above.filter(|w| w.above()).unwrap_or(above),
             panel: saved.panel.unwrap_or(d.panel),
             readouts: saved.readouts.unwrap_or(d.readouts),
         }
@@ -109,49 +123,50 @@ impl From<SavedParts> for DeckParts {
 }
 
 impl DeckParts {
-    /// These parts with another big view.
+    /// These parts with another big waveform; one above the decks is also
+    /// the one that comes back.
     #[must_use]
-    pub fn with_big_view(self, big_view: BigView) -> Self {
-        Self { big_view, ..self }
-    }
-
-    /// These parts with the big view at `position`; a strip above the
-    /// decks is also the one the Big View position action brings back.
-    #[must_use]
-    pub fn with_position(self, position: WaveAbove) -> Self {
+    pub fn with_big_wave(self, big_wave: BigWave) -> Self {
         Self {
-            position,
-            above_size: match position {
-                WaveAbove::Off => self.above_size,
-                above => above,
+            big_wave,
+            last_above: if big_wave.above() {
+                big_wave
+            } else {
+                self.last_above
             },
             ..self
         }
     }
 
-    /// These parts with the two decks interleaved, or not.
+    /// The Big View position action: above the decks goes in the deck; in
+    /// the deck or hidden goes above, as last picked.
     #[must_use]
-    pub fn with_paired_lanes(self, paired_lanes: bool) -> Self {
-        Self {
-            paired_lanes,
-            ..self
-        }
+    pub fn with_position_toggled(self) -> Self {
+        self.with_big_wave(if self.big_wave.above() {
+            BigWave::InDeck
+        } else {
+            self.last_above
+        })
     }
 
-    /// These parts with the stems' controls in another place.
+    /// The interleave action: interleaved, or a strip per deck.
     #[must_use]
-    pub fn with_stem_place(self, place: StemPlace) -> Self {
-        Self {
-            stem_controls: Some(place),
-            ..self
-        }
+    pub fn with_interleaved_toggled(self) -> Self {
+        self.with_big_wave(if self.big_wave == BigWave::Interleaved {
+            BigWave::Above
+        } else {
+            BigWave::Interleaved
+        })
     }
 
-    /// Where the stems' controls go for a deck whose big view is at
-    /// `wave`: the place picked, or where they went before there was one.
-    pub fn stem_place(self, wave: WaveAbove) -> StemPlace {
-        self.stem_controls
-            .unwrap_or_else(|| StemPlace::of_position(wave))
+    /// These parts with the big waveform showing: as it was last above the
+    /// decks when it is hidden.
+    #[must_use]
+    pub fn with_big_wave_shown(self) -> Self {
+        match self.big_wave {
+            BigWave::Off => self.with_big_wave(self.last_above),
+            _ => self,
+        }
     }
 
     /// These parts with a readout of the header shown or hidden.
@@ -194,12 +209,10 @@ pub enum Area {
 pub enum Item {
     /// The header's readouts, each switched on or off.
     Readouts,
-    /// The big view's look: each waveform mode, or the stem lanes.
+    /// The big waveform's look, each waveform mode.
     BigView,
-    /// The big view above the decks, in the deck, or hidden.
-    Above,
-    /// Where the stems' controls go.
-    StemControls,
+    /// The big waveform hidden, in the deck, or above the decks.
+    Position,
     /// The track overview's own waveform mode.
     Overview,
     /// The waveforms' palette: a few, and Custom.
@@ -217,8 +230,7 @@ impl Item {
         match self {
             Self::Readouts => "Readouts",
             Self::BigView => "Big view",
-            Self::Above => "Position",
-            Self::StemControls => "Stem controls",
+            Self::Position => "Position",
             Self::Overview => "Overview",
             Self::Palette => "Palette",
             Self::Waveform => "Waveform colours",
@@ -232,23 +244,10 @@ impl Item {
     pub fn entries(self) -> Vec<Entry> {
         match self {
             Self::Readouts => Readout::ALL.map(Entry::Readout).to_vec(),
-            // The waveform's looks, then the lanes: a switch of their own
-            // over them (a track without stems shows the look picked);
-            // hiding the big view is a position, with the others.
-            Self::BigView => WaveMode::ALL
-                .map(Entry::WaveMode)
-                .into_iter()
-                .chain([Entry::BigView(BigView::StemLanes), Entry::PairedLanes])
-                .collect(),
-            Self::Above => WaveAbove::ALL
-                .map(Entry::Above)
-                .into_iter()
-                .chain([Entry::BigView(BigView::Off)])
-                .collect(),
-            Self::StemControls => StemPlace::ALL.map(Entry::StemPlace).to_vec(),
+            Self::BigView | Self::Waveform => WaveMode::ALL.map(Entry::WaveMode).to_vec(),
+            Self::Position => BigWave::ALL.map(Entry::BigWave).to_vec(),
             Self::Overview => WaveMode::ALL.map(Entry::Overview).to_vec(),
             Self::Palette => WavePalette::ALL.map(Entry::Palette).to_vec(),
-            Self::Waveform => WaveMode::ALL.map(Entry::WaveMode).to_vec(),
             Self::Size => DeckSize::ALL.map(Entry::Size).to_vec(),
             Self::DeckType => DeckType::ALL.map(Entry::DeckType).to_vec(),
             Self::DeckCount => vec![Entry::DeckCount, Entry::OpenInLibrary],
@@ -261,13 +260,8 @@ impl Item {
 pub enum Entry {
     /// Shows or hides a readout of the header.
     Readout(Readout),
-    /// The stem lanes as the big view's look, or the big view hidden.
-    BigView(BigView),
-    /// The two decks of a row interleaved in one strip, or each in its
-    /// own.
-    PairedLanes,
-    Above(WaveAbove),
-    StemPlace(StemPlace),
+    /// Whether the big waveform shows, and where.
+    BigWave(BigWave),
     /// The big view's waveform in this mode.
     WaveMode(WaveMode),
     /// The track overview in this mode.
@@ -294,12 +288,7 @@ impl Entry {
                 Readout::TimeElapsed => "Elapsed",
                 Readout::NextCue => "Next cue",
             },
-            Self::BigView(view) => view.name(),
-            Self::PairedLanes => "Interleave the two decks",
-            Self::Above(WaveAbove::Off) => "In deck",
-            Self::Above(WaveAbove::Small) => "Small",
-            Self::Above(WaveAbove::Big) => "Big",
-            Self::StemPlace(place) => place.name(),
+            Self::BigWave(wave) => wave.name(),
             Self::WaveMode(mode) | Self::Overview(mode) => mode.name(),
             Self::Palette(palette) => palette.name(),
             Self::Size(size) => size.name(),
@@ -313,12 +302,6 @@ impl Entry {
     /// entry changes the deck's layout and closes it.
     pub fn keeps_open(self) -> bool {
         matches!(self, Self::Readout(_))
-    }
-
-    /// An entry set apart from the ones above it in its group: the lanes'
-    /// switch under the waveform's looks.
-    pub fn set_apart(self) -> bool {
-        self == Self::BigView(BigView::StemLanes)
     }
 }
 
@@ -343,8 +326,7 @@ pub enum Column {
     BigView,
     /// The overview's look and the waveforms' palette.
     Overview,
-    /// The deck's size, where the stems' controls go, the deck's type,
-    /// and how many decks show.
+    /// The deck's size and its type.
     Deck,
     Readouts,
 }
@@ -355,9 +337,9 @@ impl Column {
 
     pub fn items(self) -> &'static [Item] {
         match self {
-            Self::BigView => &[Item::BigView, Item::Above],
+            Self::BigView => &[Item::BigView, Item::Position],
             Self::Overview => &[Item::Overview, Item::Palette],
-            Self::Deck => &[Item::Size, Item::StemControls, Item::DeckType],
+            Self::Deck => &[Item::Size, Item::DeckType],
             // The deck count under the readouts: the deck column is full
             // with the four deck types.
             Self::Readouts => &[Item::Readouts, Item::DeckCount],
@@ -421,153 +403,138 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_decks_start_interleaved_in_the_big_strip_with_their_stem_lanes() {
-        let start = DeckParts::default();
-        assert_eq!(start.big_view, BigView::StemLanes);
-        assert!(start.paired_lanes);
-        assert_eq!(start.position, WaveAbove::Big);
+    fn the_decks_start_interleaved() {
+        assert_eq!(DeckParts::default().big_wave, BigWave::Interleaved);
+    }
+
+    fn read(json: &str) -> DeckParts {
+        serde_json::from_str(json).unwrap()
     }
 
     #[test]
-    fn interleaving_is_saved_and_off_in_earlier_parts() {
-        for paired in [true, false] {
-            let parts = DeckParts::default().with_paired_lanes(paired);
-            let saved = serde_json::to_string(&parts).unwrap();
-            assert_eq!(serde_json::from_str::<DeckParts>(&saved).unwrap(), parts);
-        }
-        let earlier: DeckParts = serde_json::from_str(r#"{"big_view":"StemLanes"}"#).unwrap();
-        assert!(!earlier.paired_lanes);
-    }
-
-    #[test]
-    fn another_big_view_keeps_the_rest() {
-        let parts = DeckParts::default();
-        let waveform = parts.with_big_view(BigView::Waveform);
-        assert_eq!(
-            waveform,
-            DeckParts {
-                big_view: BigView::Waveform,
+    fn the_big_waveform_is_saved_and_changes_nothing_else() {
+        for wave in BigWave::ALL {
+            let parts = DeckParts::default().with_big_wave(wave);
+            assert_eq!(read(&serde_json::to_string(&parts).unwrap()), parts);
+            let back = DeckParts {
+                big_wave: BigWave::Interleaved,
+                last_above: BigWave::Interleaved,
                 ..parts
-            }
-        );
+            };
+            assert_eq!(back, DeckParts::default(), "{wave:?}");
+        }
     }
 
     #[test]
-    fn the_big_view_s_looks_end_with_the_lanes_switch_set_apart() {
-        let mut looks: Vec<Entry> = WaveMode::ALL.map(Entry::WaveMode).to_vec();
-        looks.extend([Entry::BigView(BigView::StemLanes), Entry::PairedLanes]);
-        assert_eq!(
-            Item::BigView.entries(),
-            looks,
-            "the lanes after the looks, then their pairs"
-        );
-        let apart: Vec<Entry> = Item::BigView
-            .entries()
-            .into_iter()
-            .filter(|e| e.set_apart())
-            .collect();
-        assert_eq!(apart, [Entry::BigView(BigView::StemLanes)]);
-        assert_eq!(
-            Item::Overview.entries(),
-            WaveMode::ALL.map(Entry::Overview),
-            "every look but the lanes"
-        );
-        assert_eq!(
-            Item::Above.entries(),
-            [
-                Entry::Above(WaveAbove::Off),
-                Entry::Above(WaveAbove::Small),
-                Entry::Above(WaveAbove::Big),
-                Entry::BigView(BigView::Off),
-            ]
-        );
+    fn the_menu_has_the_looks_and_one_choice_of_place() {
+        let looks = WaveMode::ALL.map(Entry::WaveMode);
+        assert_eq!(Item::BigView.entries(), looks);
+        assert_eq!(Item::Overview.entries(), WaveMode::ALL.map(Entry::Overview));
+        let places = Item::Position.entries();
+        let labels: Vec<&str> = places.iter().map(|e| e.label()).collect();
+        assert_eq!(labels, ["Off", "In deck", "Above decks", "Interleaved"]);
+        assert_eq!(Column::BigView.items(), [Item::BigView, Item::Position]);
+        assert_eq!(Column::Deck.items(), [Item::Size, Item::DeckType]);
     }
 
     #[test]
-    fn parts_saved_by_earlier_versions_read_as_they_showed() {
-        let read = |json: &str| serde_json::from_str::<DeckParts>(json).unwrap().big_view;
-        // Both switches on: the lanes showed over the waveform.
-        assert_eq!(
-            read(r#"{"close_up": true, "stem_lanes": true}"#),
-            BigView::StemLanes
-        );
-        assert_eq!(
-            read(r#"{"close_up": false, "stem_lanes": true}"#),
-            BigView::StemLanes
-        );
-        assert_eq!(
-            read(r#"{"close_up": true, "stem_lanes": false}"#),
-            BigView::Waveform
-        );
-        assert_eq!(
-            read(r#"{"close_up": false, "stem_lanes": false}"#),
-            BigView::Off
-        );
-        assert_eq!(read(r#"{"close_up": false}"#), BigView::StemLanes);
-        assert_eq!(read(r#"{"stem_lanes": false}"#), BigView::Waveform);
-        assert_eq!(read("{}"), BigView::default());
-        assert_eq!(
-            read(r#"{"big_view": "Off", "close_up": true, "stem_lanes": true}"#),
-            BigView::Off,
-            "the new field wins"
-        );
-        let old: DeckParts = serde_json::from_str(
+    fn the_position_action_goes_in_and_out_as_last_picked() {
+        for above in [BigWave::Above, BigWave::Interleaved] {
+            let out = DeckParts::default().with_big_wave(above);
+            let back = out.with_position_toggled();
+            assert_eq!(back.big_wave, BigWave::InDeck);
+            assert_eq!(back.with_position_toggled(), out, "{above:?}: out again");
+            let hidden = back.with_big_wave(BigWave::Off);
+            assert_eq!(
+                hidden.with_position_toggled(),
+                out,
+                "{above:?}: from hidden"
+            );
+            assert_eq!(hidden.with_big_wave_shown(), out, "{above:?}: shown");
+            assert_eq!(back.with_big_wave_shown(), back, "shows already");
+        }
+    }
+
+    #[test]
+    fn the_interleave_action_switches_to_a_strip_per_deck_and_back() {
+        for (from, to) in [
+            (BigWave::Interleaved, BigWave::Above),
+            (BigWave::Above, BigWave::Interleaved),
+            (BigWave::InDeck, BigWave::Interleaved),
+            (BigWave::Off, BigWave::Interleaved),
+        ] {
+            let parts = DeckParts::default().with_big_wave(from);
+            assert_eq!(parts.with_interleaved_toggled().big_wave, to, "{from:?}");
+        }
+    }
+
+    #[test]
+    fn parts_saved_by_earlier_versions_read_as_the_nearest_choice() {
+        use BigWave::{Above, InDeck, Interleaved, Off};
+        for (json, wave, last_above) in [
+            ("{}", InDeck, Above),
+            // The first two switches: hidden only with both off.
+            (r#"{"close_up": true, "stem_lanes": true}"#, InDeck, Above),
+            (r#"{"close_up": false, "stem_lanes": true}"#, InDeck, Above),
+            (r#"{"close_up": false, "stem_lanes": false}"#, Off, Above),
+            (r#"{"close_up": false}"#, InDeck, Above),
+            // Then a look, a place and the interleaving.
+            (
+                r#"{"big_view": "Waveform", "position": "Off"}"#,
+                InDeck,
+                Above,
+            ),
+            (
+                r#"{"big_view": "StemLanes", "position": "Big"}"#,
+                Above,
+                Above,
+            ),
+            (
+                r#"{"big_view": "Waveform", "position": "Small"}"#,
+                Above,
+                Above,
+            ),
+            (
+                r#"{"big_view": "StemLanes", "position": "Big", "paired_lanes": true}"#,
+                Interleaved,
+                Interleaved,
+            ),
+            (
+                r#"{"position": "Off", "paired_lanes": true}"#,
+                InDeck,
+                Interleaved,
+            ),
+            (
+                r#"{"big_view": "Off", "position": "Big", "close_up": true}"#,
+                Off,
+                Above,
+            ),
+            (
+                r#"{"position": "Small", "above_size": "Small", "stem_controls": "InDeck"}"#,
+                Above,
+                Above,
+            ),
+            // The new field wins.
+            (r#"{"big_wave": "Off", "position": "Big"}"#, Off, Above),
+            (
+                r#"{"big_wave": "InDeck", "last_above": "Off"}"#,
+                InDeck,
+                Above,
+            ),
+        ] {
+            let parts = read(json);
+            assert_eq!(
+                (parts.big_wave, parts.last_above),
+                (wave, last_above),
+                "{json}"
+            );
+        }
+        let old = read(
             r#"{"close_up": true, "overview": false, "stem_lanes": false,
                 "loop_controls": true, "hotcue_pads": true, "panel": "Grid"}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            old,
-            DeckParts {
-                big_view: BigView::Waveform,
-                paired_lanes: false,
-                stem_controls: None,
-                position: WaveAbove::Off,
-                above_size: WaveAbove::Big,
-                panel: PanelTab::Grid,
-                readouts: Readouts::default(),
-            }
         );
-        let round: DeckParts = serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
-        assert_eq!(round, old);
-    }
-
-    #[test]
-    fn the_stem_controls_go_where_they_went_until_a_place_is_picked() {
-        let read = |json: &str| serde_json::from_str::<DeckParts>(json).unwrap();
-        let old = read("{}");
-        assert_eq!(old.stem_controls, None);
-        assert_eq!(old.stem_place(WaveAbove::Off), StemPlace::OnBigView);
-        assert_eq!(old.stem_place(WaveAbove::Big), StemPlace::InDeck);
-        let picked = read(r#"{"stem_controls": "OnBigView"}"#);
-        assert_eq!(picked.stem_place(WaveAbove::Big), StemPlace::OnBigView);
-        let parts = DeckParts::default().with_stem_place(StemPlace::InDeck);
-        assert_eq!(parts.stem_place(WaveAbove::Off), StemPlace::InDeck);
-        let round: DeckParts =
-            serde_json::from_str(&serde_json::to_string(&parts).unwrap()).unwrap();
-        assert_eq!(round, parts);
-        assert_eq!(
-            Item::StemControls.entries(),
-            [
-                Entry::StemPlace(StemPlace::OnBigView),
-                Entry::StemPlace(StemPlace::InDeck)
-            ]
-        );
-        assert_eq!(
-            Column::Overview.items(),
-            [Item::Overview, Item::Palette],
-            "the overview's looks and the palettes"
-        );
-        assert_eq!(
-            Column::Deck.items(),
-            [Item::Size, Item::StemControls, Item::DeckType],
-            "under the deck sizes"
-        );
-        assert_eq!(
-            Column::Readouts.items(),
-            [Item::Readouts, Item::DeckCount],
-            "the deck count under the readouts"
-        );
+        assert_eq!(old.panel, PanelTab::Grid);
+        assert_eq!(read(&serde_json::to_string(&old).unwrap()), old);
     }
 
     #[test]
@@ -598,33 +565,6 @@ mod tests {
     }
 
     #[test]
-    fn the_position_is_saved_with_the_parts_and_remembers_the_strip() {
-        let read = |json: &str| serde_json::from_str::<DeckParts>(json).unwrap();
-        let old = read("{}");
-        assert_eq!(
-            (old.position, old.above_size),
-            (WaveAbove::Off, WaveAbove::Big)
-        );
-        let small = DeckParts::default().with_position(WaveAbove::Small);
-        assert_eq!(
-            (small.position, small.above_size),
-            (WaveAbove::Small, WaveAbove::Small)
-        );
-        let back = small.with_position(WaveAbove::Off);
-        assert_eq!(
-            back.above_size,
-            WaveAbove::Small,
-            "in the deck keeps the strip"
-        );
-        assert_eq!(read(&serde_json::to_string(&back).unwrap()), back);
-        assert_eq!(
-            read(r#"{"above_size":"Off"}"#).above_size,
-            WaveAbove::Big,
-            "a strip is small or big"
-        );
-    }
-
-    #[test]
     fn every_group_shows_once_and_each_area_has_its_column() {
         let items: Vec<Item> = Column::ALL
             .iter()
@@ -634,8 +574,7 @@ mod tests {
         for item in [
             Item::Readouts,
             Item::BigView,
-            Item::Above,
-            Item::StemControls,
+            Item::Position,
             Item::Overview,
             Item::Size,
             Item::DeckType,
@@ -704,9 +643,8 @@ mod tests {
         assert_eq!(
             entries.len(),
             Readout::ALL.len()
-                + WaveMode::ALL.len() + 2 // the big view's looks, the lanes and interleaving too
-                + WaveAbove::ALL.len() + 1 // the positions, hidden too
-                + StemPlace::ALL.len()
+                + WaveMode::ALL.len() // the big waveform's looks
+                + BigWave::ALL.len()
                 + WaveMode::ALL.len() // the overview's looks
                 + WavePalette::ALL.len() // the palettes, Custom too
                 + DeckSize::ALL.len()

@@ -163,10 +163,6 @@ fn with_the_stem_lanes_and_on_a_dvs_deck_the_rows_share_their_right_edge() {
     h.app.settings.deck_count = 2;
     set_row(&mut h, 0, DeckSize::Full, None);
     for deck in &mut h.app.decks[..2] {
-        deck.set_parts(
-            deck.parts()
-                .with_big_view(crate::deck_view::BigView::StemLanes),
-        );
         deck.give_stems();
     }
     let mut problems = Vec::new();

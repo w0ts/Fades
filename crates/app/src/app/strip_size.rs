@@ -6,8 +6,8 @@
 
 use eframe::egui::{self, Rect, Sense, Stroke, Ui, pos2};
 
+use crate::deck_view::DeckView;
 use crate::deck_view::strip;
-use crate::deck_view::{DeckView, WaveAbove};
 use crate::{App, theme};
 
 /// How far above and under the edge a press still takes it.
@@ -20,23 +20,25 @@ pub(crate) const ROWS: usize = fades_engine::DECKS / 2;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct StripDrag {
     row: usize,
-    /// How far the edge is under the pointer.
-    grab: f32,
+    /// Where the pointer would have the row's strips no height at all: the
+    /// height follows the pointer, not the edge, which also moves when a
+    /// deck above the strips takes their stems' controls or gives them back.
+    zero: f32,
     /// Every row's: the others stay as they showed when the drag began.
     scales: [f32; ROWS],
 }
 
 impl App {
     /// Row `row`'s strips on display, one per deck that has one.
-    fn strips_shown(&self, row: usize) -> Vec<(usize, WaveAbove)> {
+    fn strips_shown(&self, row: usize) -> Vec<usize> {
         let live: Vec<bool> = self.decks.iter().map(|d| d.live).collect();
         crate::arrangement::arrange(self.settings.deck_count, &live)
             .decks
             .iter()
             .flatten()
             .flatten()
-            .filter(|&&d| d / 2 == row && self.decks[d].parallel_strip().is_some())
-            .map(|&d| (d, self.decks[d].strip_wave()))
+            .copied()
+            .filter(|&d| d / 2 == row && self.decks[d].parallel_strip().is_some())
             .collect()
     }
 
@@ -45,20 +47,18 @@ impl App {
         let shown = self.strips_shown(row);
         shown
             .iter()
-            .filter_map(|&(d, _)| self.decks.get(d).and_then(DeckView::parallel_strip))
+            .filter_map(|&d| self.decks.get(d).and_then(DeckView::parallel_strip))
             .sum()
     }
 
     /// The scale at which row `row`'s strips are `total` tall together.
     fn scale_at(&self, row: usize, total: f32) -> f32 {
-        let shown = self.strips_shown(row);
-        let waves: Vec<_> = shown.iter().map(|&(_, wave)| wave).collect();
-        strip::scale_for(&waves, total)
+        strip::scale_for(self.strips_shown(row).len(), total)
     }
 
     fn scale_strips(&mut self, row: usize, scale: f32) {
-        for (deck, wave) in self.strips_shown(row) {
-            self.decks[deck].set_strip_height(strip::scaled(wave, scale));
+        for deck in self.strips_shown(row) {
+            self.decks[deck].set_strip_height(Some(strip::scaled(scale)));
         }
     }
 
@@ -126,7 +126,7 @@ impl App {
         {
             self.strip_drag = Some(StripDrag {
                 row,
-                grab: edge - press.y,
+                zero: press.y - self.strips_total(row),
                 scales: self.scales_drawn(),
             });
         }
@@ -134,8 +134,7 @@ impl App {
             && let Some(pointer) = response.interact_pointer_pos()
             && let Some(mut drag) = self.strip_drag
         {
-            let moved = pointer.y + drag.grab - edge;
-            drag.scales[row] = self.scale_at(row, self.strips_total(row) + moved);
+            drag.scales[row] = self.scale_at(row, pointer.y - drag.zero);
             self.strip_drag = Some(drag);
         }
         if response.hovered() || response.dragged() {

@@ -394,7 +394,7 @@ fn the_box_s_recorded_waveform_takes_the_deck_s_strip_above_the_decks() {
         let mut h = plugged("dn2-strip");
         let state = h.app.engine_state();
         h.app.set_deck_type(0, DeckType::Overbridge, &state);
-        super::layout::set_row_at(&mut h, 0, crate::deck_view::WaveAbove::Big);
+        super::layout::set_row_at(&mut h, 0, crate::deck_view::BigWave::Above);
         let parts = h.app.decks[0].parts();
         h.app.decks[0].set_layout(size, parts);
         let deck = Dn2Deck::new(Box::new(Tone { pos: 0 }), None, 44_100.0, 512, 4096, 1);
@@ -424,7 +424,7 @@ fn the_box_s_strip_scrolls_evenly_while_its_sound_comes_in_uneven_blocks() {
     let mut h = plugged("dn2-strip-even");
     let state = h.app.engine_state();
     h.app.set_deck_type(0, DeckType::Overbridge, &state);
-    super::layout::set_row_at(&mut h, 0, crate::deck_view::WaveAbove::Big);
+    super::layout::set_row_at(&mut h, 0, crate::deck_view::BigWave::Above);
     let deck = Dn2Deck::new(Box::new(Tone { pos: 0 }), None, 44_100.0, 512, 4096, 1);
     h.app.outbox.push(Command::Dn2(0, Some(Box::new(deck))));
     h.frame();
@@ -534,16 +534,11 @@ impl FrameSource for FirstTrack {
 
 #[test]
 fn a_digitone_ii_deck_s_stem_lanes_draw_its_four_recorded_groups() {
-    use crate::deck_view::{BigView, WaveAbove};
+    use crate::deck_view::{BigView, BigWave};
     let mut h = plugged("dn2-stem-lanes");
     let state = h.app.engine_state();
     h.app.set_deck_type(0, DeckType::Overbridge, &state);
-    super::layout::set_row_at(&mut h, 0, WaveAbove::Big);
-    let parts = h.app.decks[0]
-        .parts()
-        .with_big_view(BigView::StemLanes)
-        .with_paired_lanes(false);
-    h.app.decks[0].set_parts(parts);
+    super::layout::set_row_at(&mut h, 0, BigWave::Above);
     h.frame();
     let mut deck = Dn2Deck::new(
         Box::new(FirstTrack { pos: 0 }),
@@ -577,13 +572,11 @@ fn a_digitone_ii_deck_s_stem_lanes_draw_its_four_recorded_groups() {
     let loud = |k: usize| stems[k].amplitude(end - 0.2, end);
     assert!(loud(0) > 0.1, "the first group plays: {}", loud(0));
     assert!((1..4).all(|k| loud(k) == 0.0), "the others are silent");
-    // Interleaved with the other deck of the row, its stems can share the
-    // strip line by line too.
-    let parts = h.app.decks[0].parts().with_paired_lanes(true);
-    h.app.decks[0].set_parts(parts);
+    // Interleaved with the other deck of the row: its whole waveform.
+    super::layout::set_row_at(&mut h, 0, BigWave::Interleaved);
     h.ui_frame();
     assert!(h.app.decks[0].interleaves(), "interleaved");
-    assert!(h.app.decks[0].interleaves_stems(), "with its stems' lines");
+    assert_eq!(h.app.decks[0].shape().big_above(), BigView::Waveform);
 }
 
 #[test]
@@ -693,58 +686,17 @@ fn the_box_s_scope_locks_to_the_beat_from_its_switch() {
     );
 }
 
-/// An Overbridge deck keeps its own lanes switch: the row's other deck
-/// does not take it, nor give it theirs (the User, 2026-12-23).
-#[test]
-fn an_overbridge_deck_s_lanes_switch_is_its_own() {
-    use crate::deck_view::BigView::{Off, StemLanes, Waveform};
-    let mut h = plugged("dn2-own-lanes");
-    let state = h.app.engine_state();
-    h.app.set_deck_type(0, DeckType::Overbridge, &state);
-    h.frame();
-    let at = |h: &Harness, d: usize| h.app.decks[d].parts().big_view;
-    let parts = h.app.decks[0].parts().with_big_view(StemLanes);
-    h.app.decks[0].set_parts(parts);
-    h.frame();
-    let parts = h.app.decks[1].parts().with_big_view(Waveform);
-    h.app.decks[1].set_parts(parts);
-    h.frame();
-    assert_eq!(
-        (at(&h, 0), at(&h, 1)),
-        (StemLanes, Waveform),
-        "each its own"
-    );
-    let saved = h.app.settings.deck_parts.map(|p| p.big_view);
-    assert_eq!(saved[..2], [StemLanes, Waveform], "saved so");
-    h.app.restore_deck_layouts();
-    assert_eq!(
-        (at(&h, 0), at(&h, 1)),
-        (StemLanes, Waveform),
-        "read back so"
-    );
-    // Hidden goes for the row.
-    let parts = h.app.decks[1].parts().with_big_view(Off);
-    h.app.decks[1].set_parts(parts);
-    h.frame();
-    assert_eq!((at(&h, 0), at(&h, 1)), (Off, Off), "hidden for the row");
-}
-
 /// In the deck, a Digitone II's stem lanes are four waveforms in its
-/// panel, with their controls on them when placed there, else full width
-/// over the controls' row (the User, 2026-12-23).
+/// panel, with their controls on them; interleaved above, its panel has the
+/// one waveform over the controls' row.
 #[test]
-fn a_digitone_ii_deck_s_panel_shows_its_four_lanes_and_their_controls_where_placed() {
-    use crate::deck_view::{BigView, StemPlace, WaveAbove};
+fn a_digitone_ii_deck_s_panel_shows_its_four_lanes_with_their_controls() {
+    use crate::deck_view::BigWave;
     let mut h = plugged("dn2-panel-lanes");
     let state = h.app.engine_state();
     h.app.set_deck_type(0, DeckType::Overbridge, &state);
     h.frame();
-    super::layout::set_row_at(&mut h, 0, WaveAbove::Off);
-    let parts = h.app.decks[0]
-        .parts()
-        .with_big_view(BigView::StemLanes)
-        .with_stem_place(StemPlace::OnBigView);
-    h.app.decks[0].set_parts(parts);
+    super::layout::set_row_at(&mut h, 0, BigWave::InDeck);
     h.frame();
     let mut deck = Dn2Deck::new(
         Box::new(FirstTrack { pos: 0 }),
@@ -763,17 +715,14 @@ fn a_digitone_ii_deck_s_panel_shows_its_four_lanes_and_their_controls_where_plac
         h.ui_frame();
     }
     let card = h.app.decks[0].card_rect().expect("drawn");
-    let placed = h.app.decks[0].parts().stem_controls;
-    assert_eq!(placed, Some(StemPlace::OnBigView), "kept as placed");
     let lanes: Vec<_> = h.app.decks[0].lanes_drawn.iter().map(|(r, _)| *r).collect();
     assert_eq!(lanes.len(), fades_engine::STEMS, "four lanes in the panel");
     assert!(
         lanes.iter().all(|r| card.contains_rect(*r)),
         "{lanes:?} in {card:?}"
     );
-    let on_lanes = lanes[0].left();
     assert!(
-        on_lanes > card.left() + 20.0,
+        lanes[0].left() > card.left() + 20.0,
         "their controls at their left"
     );
     // The waveform alone: its switches at the right, beside LOOP, clear of
@@ -797,14 +746,18 @@ fn a_digitone_ii_deck_s_panel_shows_its_four_lanes_and_their_controls_where_plac
         fades_engine::STEMS,
         "looped"
     );
-    // In the deck: the lanes full width, the controls' row under them.
-    let parts = h.app.decks[0].parts().with_stem_place(StemPlace::InDeck);
-    h.app.decks[0].set_parts(parts);
+    // Interleaved: one waveform, the controls' row under it.
+    super::layout::set_row_at(&mut h, 0, BigWave::Interleaved);
     h.ui_frame();
     h.ui_frame();
-    let lanes: Vec<_> = h.app.decks[0].lanes_drawn.iter().map(|(r, _)| *r).collect();
-    assert_eq!(lanes.len(), fades_engine::STEMS);
-    assert!(lanes[0].left() < on_lanes, "wider without their controls");
+    assert!(h.app.decks[0].lanes_drawn.is_empty(), "not split by stem");
+    let squares = h.app.decks[0].stem_squares(&h.ctx);
+    assert_eq!(squares.len(), fades_engine::STEMS);
+    let card = h.app.decks[0].card_rect().expect("drawn");
+    assert!(
+        squares.iter().all(|r| card.contains_rect(*r)),
+        "in the deck"
+    );
 }
 
 /// An Overbridge deck's switches stay in one place, over its waveform's
@@ -837,7 +790,7 @@ fn the_box_s_switches_stay_in_place_with_or_without_the_analysers() {
 /// and its controls are greyed until it is back.
 #[test]
 fn a_deck_whose_box_is_unplugged_stands_still_and_is_greyed() {
-    use crate::deck_view::{DeckSize, WaveAbove};
+    use crate::deck_view::{BigWave, DeckSize};
     use eframe::egui::{self, Color32, Shape};
     use std::time::Duration;
     let orange = |shapes: &[egui::epaint::ClippedShape], cue: Color32, strip: egui::Rect| {
@@ -855,7 +808,7 @@ fn a_deck_whose_box_is_unplugged_stands_still_and_is_greyed() {
         let mut h = plugged("dn2-unplugged");
         let state = h.app.engine_state();
         h.app.set_deck_type(0, DeckType::Overbridge, &state);
-        super::layout::set_row_at(&mut h, 0, WaveAbove::Big);
+        super::layout::set_row_at(&mut h, 0, BigWave::Above);
         let parts = h.app.decks[0].parts();
         h.app.decks[0].set_layout(size, parts);
         h.frame();

@@ -15,7 +15,7 @@ use crate::widgets;
 
 use super::parts::{Area, Column, Entry, Item, LayoutEdit, focus_column, offers, panel_anchor};
 use super::readouts::Readout;
-use super::{BigView, DeckEvent, DeckSize, DeckView, StemPlace, WaveAbove};
+use super::{BigWave, DeckEvent, DeckSize, DeckView};
 
 /// The text size of the panel's buttons (the cue and mixer menus' too).
 pub(crate) const TEXT: f32 = 11.5;
@@ -107,13 +107,7 @@ impl DeckView {
             .items()
             .iter()
             .copied()
-            .filter(|item| {
-                !(self.touch_hub
-                    && matches!(
-                        item,
-                        Item::Size | Item::Above | Item::StemControls | Item::DeckCount
-                    ))
-            })
+            .filter(|item| !(self.touch_hub && matches!(item, Item::Size | Item::DeckCount)))
             .collect()
     }
 
@@ -127,9 +121,6 @@ impl DeckView {
             }
             crate::toolkit::text::caption(ui, tr(item.caption()));
             for entry in self.menu_entries(item) {
-                if entry.set_apart() {
-                    ui.add_space(GROUP_GAP);
-                }
                 self.menu_button(ui, entry, width, looks);
             }
         }
@@ -152,6 +143,8 @@ impl DeckView {
                 ),
                 // Only with a track loaded.
                 Entry::OpenInLibrary => self.track_id().is_some(),
+                // The hub always has the big waveform above the decks.
+                Entry::BigWave(wave) => wave.above() || !self.touch_hub,
                 _ => true,
             })
             .collect()
@@ -170,7 +163,7 @@ impl DeckView {
             }
             _ => panel_button(entry_icon(entry), tr(entry.label()), on, width),
         };
-        let response = ui.add_enabled(self.entry_enabled(entry), button);
+        let response = ui.add(button);
         if let Some(action) = self.entry_action(entry) {
             crate::learn_mode::tag(ui, response.rect, action);
         }
@@ -187,19 +180,20 @@ impl DeckView {
     fn entry_on(&self, entry: Entry, looks: Looks) -> bool {
         match entry {
             Entry::Readout(readout) => self.parts.readouts.shows(readout),
-            Entry::BigView(view) => self.parts.big_view == view,
-            Entry::PairedLanes => self.parts.paired_lanes,
-            // A hidden big view is in none of the places. The position is
-            // the decks' choice, lit on every size.
-            Entry::Above(wave) => {
-                self.parts.position == wave && self.parts.big_view != BigView::Off
+            // The hub shows one that is not interleaved as a strip per deck.
+            Entry::BigWave(BigWave::Above) if self.touch_hub => {
+                self.parts.with_big_wave_shown().big_wave != BigWave::Interleaved
             }
-            // The look picked stays lit beside the lanes' switch: it is
-            // what a track without stems shows (none lit, hidden).
-            Entry::WaveMode(mode) => self.parts.big_view != BigView::Off && looks.big == mode,
+            Entry::BigWave(wave) if self.touch_hub => {
+                self.parts.with_big_wave_shown().big_wave == wave
+            }
+            // The decks' choice, lit on every size.
+            Entry::BigWave(wave) => self.parts.big_wave == wave,
+            Entry::WaveMode(mode) => {
+                (self.touch_hub || self.parts.big_wave != BigWave::Off) && looks.big == mode
+            }
             Entry::Overview(mode) => looks.overview == mode,
             Entry::Palette(palette) => looks.palette.palette == palette,
-            Entry::StemPlace(place) => self.parts.stem_place(self.own_position()) == place,
             Entry::Size(size) => self.size.picked() == size,
             Entry::DeckType(deck_type) => self.deck_type() == deck_type,
             Entry::DeckCount => self.deck_count == 4,
@@ -212,46 +206,24 @@ impl DeckView {
     /// 2026-12-21). It stays offered, the position being all the decks'.
     fn entry_shows(&self, entry: Entry) -> bool {
         match entry {
-            Entry::Above(wave) => super::big_view::position_shows(self.size, wave),
+            Entry::BigWave(wave) => wave.shows_in(self.size),
             _ => true,
         }
-    }
-
-    /// The stem lanes need stems.
-    fn entry_enabled(&self, entry: Entry) -> bool {
-        self.show_stems || entry != Entry::BigView(BigView::StemLanes)
     }
 
     /// What a click on `entry` does; `on` is whether it was on.
     fn apply_entry(&mut self, entry: Entry, on: bool) {
         match entry {
             Entry::Readout(readout) => self.parts = self.parts.with_readout(readout, !on),
-            // The lanes are a switch: off leaves the waveform.
-            Entry::BigView(BigView::StemLanes) => {
-                let view = if on {
-                    BigView::Waveform
-                } else {
-                    BigView::StemLanes
-                };
-                self.parts = self.parts.with_big_view(view);
-            }
-            Entry::BigView(view) => self.parts = self.parts.with_big_view(view),
-            // The look stays: stems interleave as lanes, else the waveforms.
-            Entry::PairedLanes => self.parts = self.parts.with_paired_lanes(!on),
-            // A position never changes the size.
-            Entry::Above(wave) => {
-                let view = self.parts.big_view.unhidden(self.show_stems);
-                self.parts = self.parts.with_big_view(view).with_position(wave);
-            }
-            // A look keeps the lanes' switch; it shows a hidden big view.
+            // It never changes the size.
+            Entry::BigWave(wave) => self.parts = self.parts.with_big_wave(wave),
+            // A look shows a hidden big waveform.
             Entry::WaveMode(mode) => {
-                let view = self.parts.big_view.unhidden(false);
-                self.parts = self.parts.with_big_view(view);
+                self.parts = self.parts.with_big_wave_shown();
                 self.layout(LayoutEdit::WaveMode(mode));
             }
             Entry::Overview(mode) => self.layout(LayoutEdit::OverviewMode(mode)),
             Entry::Palette(palette) => self.layout(LayoutEdit::Palette(palette)),
-            Entry::StemPlace(place) => self.parts = self.parts.with_stem_place(place),
             // A size never moves the big view.
             Entry::Size(size) => self.set_size(self.size.pick(size)),
             Entry::DeckType(deck_type) if deck_type != self.deck_type() => {
@@ -270,29 +242,15 @@ impl DeckView {
         }
     }
 
-    /// The Big View position action: a click on the position it picks
-    /// (`position_toggled`), in the deck or above the decks in the strip
-    /// last picked.
+    /// The Big View position action: in the deck, or above the decks as last
+    /// picked.
     pub(crate) fn toggle_big_view_position(&mut self) {
-        let hidden = self.parts.big_view == BigView::Off;
-        let p = self.parts;
-        let wave = super::position_toggled(p.position, hidden, p.above_size);
-        // A position is a choice: whether it was on changes nothing.
-        self.apply_entry(Entry::Above(wave), false);
+        self.parts = self.parts.with_position_toggled();
     }
 
-    /// The stem lanes action: a click on their entry, where it can be
-    /// clicked (stems switched on).
-    pub(crate) fn toggle_stem_lanes(&mut self) {
-        let lanes = Entry::BigView(BigView::StemLanes);
-        if self.entry_enabled(lanes) {
-            self.apply_entry(lanes, self.parts.big_view == BigView::StemLanes);
-        }
-    }
-
-    /// The interleave action: a click on its entry.
+    /// The interleave action: interleaved, or a strip per deck.
     pub(crate) fn toggle_interleaved(&mut self) {
-        self.apply_entry(Entry::PairedLanes, self.parts.paired_lanes);
+        self.parts = self.parts.with_interleaved_toggled();
     }
 
     /// A click on the size `size` in the panel.
@@ -301,10 +259,10 @@ impl DeckView {
         self.apply_entry(Entry::Size(size), false);
     }
 
-    /// A click on the position `wave` in the panel.
+    /// A click on the big waveform `wave` in the panel.
     #[cfg(test)]
-    pub(crate) fn pick_position(&mut self, wave: WaveAbove) {
-        self.apply_entry(Entry::Above(wave), false);
+    pub(crate) fn pick_big_wave(&mut self, wave: BigWave) {
+        self.apply_entry(Entry::BigWave(wave), false);
     }
 
     /// The mapping a deck type's entry learns: the deck type switch, Live
@@ -395,29 +353,24 @@ fn items_width(ui: &Ui, items: &[Item]) -> f32 {
 /// it gives this deck what it names (`entry_shows`).
 fn with_hint(response: Response, entry: Entry, shows: bool) -> Response {
     match entry {
-        Entry::Above(WaveAbove::Off) if !shows => response.on_hover_text(tr(
+        Entry::BigWave(BigWave::InDeck) if !shows => response.on_hover_text(tr(
             "In the deck. A Micro deck has no room for the big waveform there and shows none.",
         )),
         Entry::Readout(readout) if readout.label() != entry.label() => {
             response.on_hover_text(tr(readout.label()))
         }
-        Entry::BigView(BigView::StemLanes) => response
-            .on_hover_text(tr("A track without stems shows the waveform."))
-            .on_disabled_hover_text(tr("Stems are switched off (Features)")),
-        Entry::PairedLanes => response.on_hover_text(tr(
-            "Above the decks, the two decks of a row in one strip, the first deck's waveform \
-                 above a line and the second deck's below; with stem lanes, a line per stem.",
-        )),
-        Entry::Above(WaveAbove::Small) => response.on_hover_text(tr(
-            "The small strip above the decks shows the waveform, without the stem lanes.",
-        )),
-        Entry::Above(wave) => response.on_hover_text(tr(wave.name())),
-        Entry::StemPlace(StemPlace::OnBigView) => response.on_hover_text(tr(
-            "The stems' controls in front of the big view's lanes, in the deck or above it.",
-        )),
-        Entry::StemPlace(StemPlace::InDeck) => {
-            response.on_hover_text(tr("The stems' controls on a row of the deck."))
+        Entry::BigWave(BigWave::Off) => response.on_hover_text(tr("No big waveform.")),
+        Entry::BigWave(BigWave::InDeck) => {
+            response.on_hover_text(tr("In each deck; split by stem when the track has stems."))
         }
+        Entry::BigWave(BigWave::Above) => response.on_hover_text(tr(
+            "A strip per deck above the decks; split by stem when the track has stems. Drag \
+             its lower edge for its height.",
+        )),
+        Entry::BigWave(BigWave::Interleaved) => response.on_hover_text(tr(
+            "The two decks of a row in one strip above the decks: the first deck's waveform \
+             above a line, the second deck's below.",
+        )),
         Entry::Palette(WavePalette::Custom) => {
             response.on_hover_text(tr("Your own colours: opens their editor"))
         }
@@ -434,14 +387,11 @@ fn entry_icon(entry: Entry) -> Icon {
     match entry {
         Entry::Readout(readout) => readout_icon(readout),
         // A palette is drawn with a sample of its colours instead.
-        Entry::BigView(BigView::Waveform) | Entry::Palette(_) => Icon::Wave,
-        Entry::BigView(BigView::StemLanes) | Entry::StemPlace(StemPlace::OnBigView) => Icon::Lanes,
-        Entry::PairedLanes => Icon::LanePairs,
-        Entry::BigView(BigView::Off) => Icon::Off,
-        Entry::Above(WaveAbove::Off) => Icon::WaveInDeck,
-        Entry::Above(WaveAbove::Small) => Icon::WaveAboveSmall,
-        Entry::Above(WaveAbove::Big) => Icon::WaveAboveBig,
-        Entry::StemPlace(StemPlace::InDeck) => Icon::Sliders,
+        Entry::Palette(_) => Icon::Wave,
+        Entry::BigWave(BigWave::Off) => Icon::Off,
+        Entry::BigWave(BigWave::InDeck) => Icon::WaveInDeck,
+        Entry::BigWave(BigWave::Above) => Icon::WaveAbove,
+        Entry::BigWave(BigWave::Interleaved) => Icon::LanePairs,
         Entry::WaveMode(mode) | Entry::Overview(mode) => mode_icon(mode),
         Entry::Size(DeckSize::Micro) => Icon::BoxSmall,
         Entry::Size(DeckSize::Essential) => Icon::BoxMedium,
@@ -518,13 +468,9 @@ mod tests {
         let icons: HashSet<Icon> = entries.iter().map(|&e| entry_icon(e)).collect();
         assert_eq!(
             icons.len(),
-            entries.len() - WaveMode::ALL.len() - 1 - (WavePalette::ALL.len() - 1),
-            "the overview's looks are the big view's, the controls on the \
-             big view show the lanes, and the palettes show their colours"
-        );
-        assert_eq!(
-            entry_icon(Entry::StemPlace(StemPlace::OnBigView)),
-            entry_icon(Entry::BigView(BigView::StemLanes))
+            entries.len() - WaveMode::ALL.len() - (WavePalette::ALL.len() - 1),
+            "the overview's looks are the big view's, and the palettes show \
+             their colours"
         );
         for mode in WaveMode::ALL {
             assert_eq!(
@@ -535,57 +481,35 @@ mod tests {
     }
 
     #[test]
-    fn interleaving_switches_and_keeps_the_look_without_stems_too() {
-        let mut deck = DeckView::new(0);
-        deck.show_stems = false;
-        deck.parts = deck.parts.with_big_view(BigView::Waveform);
-        assert!(deck.entry_enabled(Entry::PairedLanes), "stems not needed");
-        deck.apply_entry(Entry::PairedLanes, false);
-        assert!(deck.entry_on(Entry::PairedLanes, LOOKS));
-        assert_eq!(deck.parts.big_view, BigView::Waveform, "the look stays");
-        deck.apply_entry(Entry::PairedLanes, true);
-        assert!(!deck.parts.paired_lanes);
-    }
-
-    #[test]
     fn readouts_switch_and_choices_apply_at_once() {
         let mut deck = DeckView::new(0);
         let tempo = Entry::Readout(Readout::Tempo);
         let was = deck.entry_on(tempo, LOOKS);
         deck.apply_entry(tempo, was);
         assert_eq!(deck.entry_on(tempo, LOOKS), !was);
-        deck.apply_entry(Entry::BigView(BigView::Off), false);
-        assert_eq!(deck.parts.big_view, BigView::Off);
-        let hidden = Entry::BigView(BigView::Off);
-        assert!(deck.entry_on(hidden, LOOKS));
-        assert!(
-            !deck.entry_on(Entry::Above(WaveAbove::Off), LOOKS),
-            "hidden is the one position lit"
-        );
-        deck.apply_entry(Entry::Above(WaveAbove::Big), false);
-        assert_eq!(deck.parts.position, WaveAbove::Big);
-        assert_eq!(deck.size, DeckSize::Full, "a position is not a size");
-        assert_eq!(deck.parts.big_view, BigView::StemLanes, "shown again");
-        assert!(deck.entry_on(Entry::Above(WaveAbove::Big), LOOKS));
-        assert!(!deck.entry_on(hidden, LOOKS));
-        deck.apply_entry(Entry::Size(DeckSize::Full), true);
-        assert_eq!(deck.parts.position, WaveAbove::Big, "Full keeps it");
-        deck.apply_entry(Entry::Size(DeckSize::Micro), false);
-        assert_eq!(deck.size, DeckSize::Micro);
-        assert_eq!(deck.parts.position, WaveAbove::Big, "Micro keeps it too");
+        let off = Entry::BigWave(BigWave::Off);
+        deck.apply_entry(off, false);
+        for wave in BigWave::ALL {
+            assert_eq!(
+                deck.entry_on(Entry::BigWave(wave), LOOKS),
+                wave == BigWave::Off
+            );
+        }
+        let above = Entry::BigWave(BigWave::Above);
+        deck.apply_entry(above, false);
+        assert_eq!(deck.size, DeckSize::Full, "the waveform is not a size");
+        assert!(deck.entry_on(above, LOOKS) && !deck.entry_on(off, LOOKS));
+        for size in [DeckSize::Full, DeckSize::Micro] {
+            deck.apply_entry(Entry::Size(size), false);
+            assert_eq!(deck.size, size);
+            assert_eq!(deck.parts.big_wave, BigWave::Above, "{size:?} keeps it");
+        }
         // The User, 2026-12-21: above the decks Micro has its big waveform;
         // in the deck it has none, and the entry says so.
-        assert!(deck.entry_shows(Entry::Above(WaveAbove::Big)));
-        assert!(deck.entry_shows(Entry::Above(WaveAbove::Small)));
-        assert!(!deck.entry_shows(Entry::Above(WaveAbove::Off)));
-        assert!(
-            deck.entry_on(Entry::Above(WaveAbove::Big), LOOKS),
-            "still lit"
-        );
-        deck.apply_entry(Entry::Above(WaveAbove::Small), false);
-        assert_eq!(deck.size, DeckSize::Micro, "a position on Micro");
+        assert!(deck.entry_shows(above));
+        assert!(!deck.entry_shows(Entry::BigWave(BigWave::InDeck)));
+        assert!(deck.entry_on(above, LOOKS), "still lit");
         deck.apply_entry(Entry::Size(DeckSize::Full), false);
-        assert_eq!(deck.parts.position, WaveAbove::Small);
         assert!(deck.events.is_empty(), "the deck's own parts");
         deck.apply_entry(Entry::DeckType(DeckType::Track), true);
         assert!(deck.events.is_empty(), "already a track deck");
@@ -619,41 +543,43 @@ mod tests {
     }
 
     #[test]
-    fn the_lanes_are_a_switch_beside_the_look_picked() {
+    fn a_look_shows_a_hidden_big_waveform_again() {
         let mut deck = DeckView::new(0);
-        let lanes = Entry::BigView(BigView::StemLanes);
         let bands = Entry::WaveMode(WaveMode::ThreeBand);
-        assert_eq!(deck.parts.big_view, BigView::StemLanes);
-        assert!(deck.entry_on(lanes, LOOKS));
-        assert!(deck.entry_on(bands, LOOKS), "the look stays lit");
-        assert!(deck.entry_on(Entry::Overview(WaveMode::ThreeBand), LOOKS));
-        deck.apply_entry(bands, true);
-        assert_eq!(
-            deck.parts.big_view,
-            BigView::StemLanes,
-            "a look keeps the lanes"
-        );
-        deck.apply_entry(lanes, true);
-        assert_eq!(deck.parts.big_view, BigView::Waveform, "switched off");
-        assert!(deck.entry_on(bands, LOOKS) && !deck.entry_on(lanes, LOOKS));
-        deck.apply_entry(lanes, false);
-        assert_eq!(deck.parts.big_view, BigView::StemLanes, "switched on");
-        deck.apply_entry(Entry::BigView(BigView::Off), false);
+        assert!(deck.entry_on(bands, LOOKS));
+        deck.apply_entry(Entry::BigWave(BigWave::Off), false);
         assert!(!deck.entry_on(bands, LOOKS), "hidden: no look lit");
-        deck.apply_entry(Entry::WaveMode(WaveMode::Mono), false);
-        assert_eq!(deck.parts.big_view, BigView::Waveform, "a look shows it");
         deck.apply_entry(Entry::Overview(WaveMode::Mono), false);
-        assert_eq!(deck.parts.big_view, BigView::Waveform, "not the big view's");
+        assert_eq!(deck.parts.big_wave, BigWave::Off, "not the big one's");
+        deck.apply_entry(Entry::WaveMode(WaveMode::Mono), false);
+        assert_eq!(deck.parts.big_wave, BigWave::Interleaved, "as it was");
     }
 
     #[test]
-    fn the_stem_lanes_need_stems_and_sample_decks_need_switching_on() {
+    fn the_hub_offers_the_places_above_the_decks_and_lights_what_it_shows() {
         let mut deck = DeckView::new(0);
-        let lanes = Entry::BigView(BigView::StemLanes);
-        assert!(deck.entry_enabled(lanes));
-        deck.show_stems = false;
-        assert!(!deck.entry_enabled(lanes));
-        assert!(deck.entry_enabled(Entry::BigView(BigView::Waveform)));
+        deck.touch_hub = true;
+        let (above, interleaved) = (
+            Entry::BigWave(BigWave::Above),
+            Entry::BigWave(BigWave::Interleaved),
+        );
+        assert_eq!(deck.menu_entries(Item::Position), [above, interleaved]);
+        for (wave, lit) in [
+            (BigWave::Interleaved, interleaved),
+            (BigWave::Above, above),
+            (BigWave::InDeck, above),
+            (BigWave::Off, above),
+        ] {
+            deck.parts = deck.parts.with_big_wave(wave);
+            for entry in [above, interleaved] {
+                assert_eq!(deck.entry_on(entry, LOOKS), entry == lit, "{wave:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn sample_decks_need_switching_on() {
+        let mut deck = DeckView::new(0);
         deck.features = deck.features.with(Feature::SampleDecks, false);
         assert!(
             !deck
@@ -798,12 +724,12 @@ mod tests {
         assert_eq!(big.size(), header.size(), "one layout");
         assert!(big.min.x > header.min.x, "the big view's column first");
         // 3 bands: the big view's first look, under the pointer; a look
-        // keeps the lanes' switch.
-        assert_eq!(deck.parts.big_view, BigView::StemLanes);
+        // leaves the big waveform where it is.
+        assert_eq!(deck.parts.big_wave, BigWave::Interleaved);
         let waveform = egui::pos2(POINTER.x, big.min.y + FIRST_ROW);
         let left = egui::PointerButton::Primary;
         assert!(click(&ctx, &mut deck, Area::BigView, waveform, left).is_none());
-        assert_eq!(deck.parts.big_view, BigView::StemLanes);
+        assert_eq!(deck.parts.big_wave, BigWave::Interleaved);
         assert!(
             deck.events.iter().any(|e| matches!(
                 e,
@@ -829,16 +755,19 @@ mod tests {
     }
 
     #[test]
-    fn no_column_is_taller_than_the_big_view_s() {
+    fn no_column_is_taller_than_the_overview_s() {
         let mut deck = DeckView::new(0);
         assert!(
             deck.features.on(Feature::SampleDecks),
             "every deck type offered: the longest"
         );
-        let big = column_height(&mut deck, Column::BigView);
+        let tallest = column_height(&mut deck, Column::Overview);
         for column in Column::ALL {
             let height = column_height(&mut deck, column);
-            assert!(height <= big + 0.5, "{column:?}: {height} over {big}");
+            assert!(
+                height <= tallest + 0.5,
+                "{column:?}: {height} over {tallest}"
+            );
         }
     }
 

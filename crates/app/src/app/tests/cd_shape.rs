@@ -8,7 +8,7 @@
 use super::Harness;
 use super::layout::{frame_with_texts, separate_all, set_row, stem_squares};
 use crate::App;
-use crate::deck_view::{BigView, DeckParts, DeckSize, PanelTab};
+use crate::deck_view::{BigWave, DeckParts, DeckSize, PanelTab};
 use crate::prefs::Settings;
 use eframe::egui::{self, Rect};
 
@@ -26,12 +26,9 @@ fn profile() -> Settings {
     let mut readouts = DeckParts::default().readouts;
     readouts.time_elapsed = true;
     let parts = |panel| DeckParts {
-        big_view: BigView::StemLanes,
-        stem_controls: None,
+        big_wave: BigWave::InDeck,
         panel,
         readouts,
-        position: crate::deck_view::WaveAbove::Off,
-        paired_lanes: false,
         ..DeckParts::default()
     };
     let features = [

@@ -10,7 +10,7 @@ use fades_engine::{GrowingStems, STEMS, StemBlock};
 use super::cues::click;
 use super::layout::{frame_with_texts, themed};
 use super::{Harness, click_wav};
-use crate::deck_view::{BigView, StemPlace};
+use crate::deck_view::BigWave;
 
 /// Deck A plays a plain track whose stems are to come, nothing separated
 /// yet (there is no model here: the test hands over the parts).
@@ -68,10 +68,7 @@ fn click_label(h: &mut Harness, text: &str) {
 #[test]
 fn a_deck_s_stem_controls_wait_for_the_first_part() {
     let (mut h, growing) = stems_to_come("stems-to-come-deck", egui::vec2(1500.0, 1000.0));
-    let parts = h.app.decks[0]
-        .parts()
-        .with_big_view(BigView::StemLanes)
-        .with_stem_place(StemPlace::InDeck);
+    let parts = h.app.decks[0].parts().with_big_wave(BigWave::Off);
     h.app.decks[0].set_parts(parts);
     h.frame();
     h.frame();

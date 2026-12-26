@@ -8,7 +8,7 @@ use fades_control::{Action, MappingSet, SamplePart, SampleSlotPart, StemPart};
 use super::Harness;
 use super::layout::{set_row, themed};
 use crate::controls::Controls;
-use crate::deck_view::{BigView, DeckSize};
+use crate::deck_view::DeckSize;
 
 /// Turns learn mode on (with the keyboard's mappings only) and draws.
 fn learn(h: &mut Harness) {
@@ -43,7 +43,7 @@ fn missing(h: &Harness, actions: impl IntoIterator<Item = Action>) -> Vec<Action
 }
 
 /// Decks A and B loaded with stems, their stem controls in front of the
-/// waveform.
+/// lanes.
 fn with_stems(name: &str) -> Harness {
     let mut h = themed(name);
     let ids = h.tracks(&["a", "b"]);
@@ -54,7 +54,6 @@ fn with_stems(name: &str) -> Harness {
     });
     set_row(&mut h, 0, DeckSize::Full, None);
     for deck in &mut h.app.decks[..2] {
-        deck.set_parts(deck.parts().with_big_view(BigView::Waveform));
         deck.give_stems();
     }
     h

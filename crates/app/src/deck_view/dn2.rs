@@ -10,7 +10,6 @@
 use eframe::egui::{self, Rect, Sense, Ui, UiBuilder, vec2};
 use fades_engine::{Command, DeckCommand, DeckState, SyncState};
 
-use super::big_view::{BigView, StemPlace};
 use super::layout_menu::ROW;
 use super::{DeckEvent, DeckView, ZoomKind};
 use crate::i18n::tr;
@@ -64,18 +63,17 @@ impl DeckView {
         let left = height - (ui.cursor().top() - top);
         let controls = super::stem_row::controls_height(two_rows);
         let groups = self.dn2.look.as_ref().is_some_and(crate::dn2::Look::groups);
-        // The four groups' lanes in place of the one waveform, their
-        // controls on them when so placed (the User, 2026-12-23).
-        let lanes = groups && self.parts.big_view == BigView::StemLanes && self.lanes_ready();
-        let on_lanes = lanes && self.parts.stem_place(self.parts.position) == StemPlace::OnBigView;
-        let (view, stems) = split_room(left, controls, Space::S, groups && !on_lanes);
+        // The four groups' lanes in place of the one waveform, with their
+        // controls on them, while the big waveform is split by stem.
+        let lanes = groups && self.parts.big_wave.splits() && self.lanes_ready();
+        let (view, stems) = split_room(left, controls, Space::S, groups && !lanes);
         let (room, _) = ui.allocate_exact_size(vec2(width, left.max(0.0)), Sense::hover());
         if view >= VIEW_LEAST {
             let rect = Rect::from_min_size(room.min, vec2(width, view));
             let ui = &mut ui.new_child(UiBuilder::new().max_rect(rect));
             if lanes {
                 if let Some(wave) = self.live_input_panel(ui, view) {
-                    self.box_lanes(ui, state, (wave, on_lanes), out);
+                    self.box_lanes(ui, state, wave, out);
                 }
             } else {
                 self.live_input_view(ui, view);
@@ -96,18 +94,12 @@ impl DeckView {
     }
 
     /// The box's four groups as lanes in `wave` (the panel's waveform
-    /// place), with their controls on them when `controls`.
-    fn box_lanes(
-        &mut self,
-        ui: &mut Ui,
-        state: &DeckState,
-        (wave, controls): (Rect, bool),
-        out: &mut Vec<Command>,
-    ) {
+    /// place), with their controls on them.
+    fn box_lanes(&mut self, ui: &mut Ui, state: &DeckState, wave: Rect, out: &mut Vec<Command>) {
         let gaps = super::stem_row::LANE_GAP * (fades_engine::STEMS - 1) as f32;
         let lane = ((wave.height() - gaps) / fades_engine::STEMS as f32).max(1.0);
         let child = &mut ui.new_child(UiBuilder::new().max_rect(wave));
-        self.stem_row(child, state, (lane, ZoomKind::Deck), (true, controls), out);
+        self.stem_row(child, state, (lane, ZoomKind::Deck), true, out);
         self.panel_switches(ui, wave);
     }
 

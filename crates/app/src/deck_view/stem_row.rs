@@ -398,11 +398,10 @@ impl DeckView {
 
     /// The stems as lanes `lane` tall: each its own waveform over the
     /// seconds of that zoom `kind`, with its controls in front of it when
-    /// they are asked there (`controls`; a click on the name mutes the
+    /// they go there (`controls`; a click on the name mutes the
     /// stem), else over the whole width (the deck's row has the controls).
     /// The lanes are the big view: the top one carries the zoom's − / +.
-    /// With the waveform as the big view (`lanes` false), and until the
-    /// first stems are there (`lanes_ready`), the place of the lanes'
+    /// Until the first stems are there (`lanes_ready`), the place of the lanes'
     /// waveforms shows the track's one zoomed waveform; the controls stay
     /// in front of it. Returns where the lanes' waveforms are.
     pub(super) fn stem_row(
@@ -410,7 +409,7 @@ impl DeckView {
         ui: &mut Ui,
         state: &DeckState,
         (lane, kind): (f32, ZoomKind),
-        (lanes, controls): (bool, bool),
+        controls: bool,
         out: &mut Vec<Command>,
     ) -> Option<egui::Rect> {
         let (info, there) = self.stem_info();
@@ -424,7 +423,7 @@ impl DeckView {
             }
             _ => self.zoom_window(state, kind),
         };
-        let ready = lanes && self.lanes_ready();
+        let ready = self.lanes_ready();
         let t = theme::get(ui.ctx());
         ui.spacing_mut().item_spacing.y = LANE_GAP;
         let mut top_lane = None;
@@ -818,12 +817,6 @@ pub(super) fn controls_height(two_rows: bool) -> f32 {
     }
 }
 
-/// The waveform's height in a strip `height` tall under a row of the
-/// stems' controls (the small strip, the controls on its big view).
-pub(super) fn under_controls(height: f32) -> f32 {
-    (height - controls_height(false) - LANE_GAP).max(0.0)
-}
-
 /// The deck body's width the four stems' controls need side by side.
 pub(super) fn controls_one_row() -> f32 {
     let stems = fades_engine::STEMS as f32;
@@ -940,13 +933,10 @@ mod tests {
     }
 
     #[test]
-    fn the_controls_fit_the_strips_above_the_decks() {
-        use crate::deck_view::{WaveAbove, strip::wave_height};
-        let big = wave_height(WaveAbove::Big).unwrap();
-        let small = wave_height(WaveAbove::Small).unwrap();
-        // The big strip's lanes: a little taller than the deck's row of
+    fn the_controls_fit_the_strip_above_the_decks() {
+        // The usual strip's lanes: a little taller than the deck's row of
         // controls, a little shorter than the deck's own lanes.
-        let lane = lane_in(big);
+        let lane = lane_in(crate::deck_view::strip::USUAL);
         assert!((lane - 22.0).abs() < 1e-3, "{lane}");
         assert!(lane > LANE && lane < CONTROLS_MAX);
         assert!((knob_diameter(lane) - 18.0).abs() < 1e-3);
@@ -955,9 +945,6 @@ mod tests {
             knob_side(lane, CONTROLS_MAX) > 0.0,
             "the deck's lanes' width"
         );
-        // The small strip: a row of the deck's controls over the waveform.
-        assert!((under_controls(small) - 14.0).abs() < 1e-3);
-        assert!(under_controls(10.0).abs() < f32::EPSILON, "none left");
     }
 
     #[test]

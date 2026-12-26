@@ -165,21 +165,7 @@ impl App {
                 latency,
                 ..look
             });
-            let came = look.is_some() && self.decks[d].dn2.look.is_none();
             self.decks[d].dn2 = crate::dn2::DeckDn2 { look, offered };
-            if came {
-                self.own_lanes_back(d);
-            }
-        }
-    }
-
-    /// A deck that became an Overbridge deck takes back its own lanes
-    /// switch, as saved (the User, 2026-12-23).
-    fn own_lanes_back(&mut self, d: usize) {
-        let shown = self.decks[d].parts();
-        let own = crate::deck_view::with_own_lanes(shown, self.settings.deck_parts[d]);
-        if own != shown {
-            self.decks[d].set_parts(own);
         }
     }
 

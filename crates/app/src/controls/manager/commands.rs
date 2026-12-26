@@ -402,7 +402,6 @@ fn categories() -> Vec<Category> {
                 Action::WaveZoom { zoom_in: false },
                 Action::LayoutNext,
                 Action::BigViewPosition,
-                Action::StemLanesToggle,
                 Action::InterleaveToggle,
                 Action::FxRowToggle,
             ],

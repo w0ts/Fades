@@ -9,7 +9,7 @@ use super::Harness;
 use super::cues::{frame_with, texts};
 use super::track_editor::open_in_editor;
 use super::track_sections::{load, stems_for, track_with_map};
-use crate::deck_view::{BigView, WaveAbove};
+use crate::deck_view::BigWave;
 
 /// A cue point of `kind` named `name` at `start_s`, not on a pad.
 fn cue(kind: i32, name: &str, start_s: f64) -> CuePoint {
@@ -42,7 +42,6 @@ fn the_stem_lanes_carry_the_cues_and_sections() {
     stems_for(&mut h, id);
     load(&mut h, id);
     let deck = &mut h.app.decks[0];
-    deck.set_parts(deck.parts().with_big_view(BigView::StemLanes));
     let list = deck.cues_mut().expect("the track's cues");
     list.add(cue(CuePoint::SECTION, "Verse", 0.5));
     list.add(cue(CuePoint::CUE, "Vox", 1.0));
@@ -73,12 +72,6 @@ fn the_stem_volumes_are_meters_in_every_view() {
     let id = track_with_map(&mut h);
     stems_for(&mut h, id);
     load(&mut h, id);
-    let view = |h: &mut Harness, view| {
-        let deck = &mut h.app.decks[0];
-        deck.set_parts(deck.parts().with_big_view(view));
-        h.frame();
-    };
-    view(&mut h, BigView::Waveform);
     h.until("the stems are there", |app| app.decks[0].lanes_ready());
     let meter = |app: &crate::App| app.decks[0].stem_meter(0);
     assert!(meter(&h.app) < 1e-6, "stopped: nothing lit");
@@ -91,10 +84,10 @@ fn the_stem_volumes_are_meters_in_every_view() {
             .all(|m| (0.5..0.9).contains(m))
     };
     h.until("the meters are lit", lit);
-    for place in [WaveAbove::Off, WaveAbove::Big] {
+    for wave in BigWave::ALL {
         let deck = &mut h.app.decks[0];
-        deck.set_parts(deck.parts().with_position(place));
-        view(&mut h, BigView::StemLanes);
+        deck.set_parts(deck.parts().with_big_wave(wave));
+        h.frame();
         h.app.decks[0].stem_peaks = [0.0; fades_engine::STEMS];
         h.until("the meters are lit over the lanes", lit);
     }
@@ -114,11 +107,11 @@ fn two_strips(name: &str, interleaved: bool) -> Harness {
     });
     for deck in 0..2 {
         let view = &mut h.app.decks[deck];
-        let parts = view
-            .parts()
-            .with_big_view(BigView::Waveform)
-            .with_position(WaveAbove::Big)
-            .with_paired_lanes(interleaved);
+        let parts = view.parts().with_big_wave(if interleaved {
+            BigWave::Interleaved
+        } else {
+            BigWave::Above
+        });
         view.set_parts(parts);
         let list = view.cues_mut().expect("the track's cues");
         list.add(CuePoint {
@@ -261,7 +254,6 @@ fn pictures_of_the_lanes() {
     stems_for(&mut h, id);
     load(&mut h, id);
     let deck = &mut h.app.decks[0];
-    deck.set_parts(deck.parts().with_big_view(BigView::StemLanes));
     let list = deck.cues_mut().expect("the track's cues");
     list.add(cue(CuePoint::SECTION, "Verse", 5.0));
     list.add(CuePoint {

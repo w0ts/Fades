@@ -234,9 +234,8 @@ impl Harness {
     /// that look (the app starts with the two decks of a row interleaved
     /// above them).
     fn big_view_in_decks(&mut self) {
-        let parts = crate::deck_view::DeckParts::default()
-            .with_position(crate::deck_view::WaveAbove::Off)
-            .with_paired_lanes(false);
+        let parts =
+            crate::deck_view::DeckParts::default().with_big_wave(crate::deck_view::BigWave::InDeck);
         self.app.settings.deck_parts = [parts; fades_engine::DECKS];
         self.app.restore_deck_layouts();
     }
@@ -1894,7 +1893,7 @@ fn a_zoom_click_on_one_deck_zooms_every_deck_of_that_kind() {
 
 #[test]
 fn deck_parts_shown_or_hidden_reach_the_settings_and_come_back() {
-    use crate::deck_view::{BigView, DeckParts, DeckSize, PanelTab};
+    use crate::deck_view::{BigWave, DeckParts, DeckSize, PanelTab};
     let mut h = Harness::new("deck-parts");
     h.big_view_in_decks();
     h.frame();
@@ -1903,7 +1902,7 @@ fn deck_parts_shown_or_hidden_reach_the_settings_and_come_back() {
     h.frame();
     h.frame();
     let full = h.app.decks[0].min_height();
-    let parts = h.app.decks[0].parts().with_big_view(BigView::Off);
+    let parts = h.app.decks[0].parts().with_big_wave(BigWave::Off);
     h.app.decks[0].set_parts(parts);
     h.frame();
     h.frame();
@@ -1914,9 +1913,9 @@ fn deck_parts_shown_or_hidden_reach_the_settings_and_come_back() {
     );
     assert_eq!(h.app.decks[1].parts(), parts);
     assert_eq!(
-        h.app.settings.deck_parts[2].big_view,
-        BigView::StemLanes,
-        "row C/D keeps its own big view"
+        h.app.settings.deck_parts[2].big_wave,
+        BigWave::InDeck,
+        "row C/D keeps its own big waveform"
     );
     assert!(
         h.app.decks[0].min_height() < full,
@@ -1928,9 +1927,8 @@ fn deck_parts_shown_or_hidden_reach_the_settings_and_come_back() {
     h.frame();
     assert_eq!(h.app.decks[2].size(), DeckSize::Essential);
     assert_eq!(h.app.decks[0].size(), DeckSize::Full);
-    // The big view's look and position from D reach C, not A or B.
-    let shown = parts.with_big_view(BigView::Waveform);
-    let above = shown.with_position(crate::deck_view::WaveAbove::Big);
+    // The big waveform from D reaches C, not A or B.
+    let above = parts.with_big_wave(BigWave::Above);
     h.app.decks[3].set_layout(DeckSize::Full, above);
     h.frame();
     assert_eq!(h.app.decks[0].parts(), parts, "A keeps its own");
@@ -1968,8 +1966,8 @@ fn deck_parts_shown_or_hidden_reach_the_settings_and_come_back() {
 
 #[test]
 fn deck_layouts_saved_one_per_deck_read_as_their_row_s_first_deck() {
-    use crate::deck_view::{BigView, DeckSize};
-    use BigView::{Off, Waveform};
+    use crate::deck_view::{BigWave, DeckSize};
+    use BigWave::{InDeck, Off};
     use DeckSize::{Advanced, Essential};
     let mut h = Harness::new("deck-rows-old");
     let text = r#"{
@@ -1993,18 +1991,18 @@ fn deck_layouts_saved_one_per_deck_read_as_their_row_s_first_deck() {
         .map(crate::deck_view::DeckView::size)
         .collect();
     assert_eq!(sizes, [Advanced, Advanced, Essential, Essential]);
-    let views: Vec<BigView> = h.app.decks.iter().map(|d| d.parts().big_view).collect();
+    let views: Vec<BigWave> = h.app.decks.iter().map(|d| d.parts().big_wave).collect();
     assert_eq!(
         views,
-        [Waveform, Waveform, Off, Off],
+        [InDeck, InDeck, Off, Off],
         "the old switches map, each row's first deck's for its row"
     );
-    let saved: Vec<BigView> = h
+    let saved: Vec<BigWave> = h
         .app
         .settings
         .deck_parts
         .iter()
-        .map(|p| p.big_view)
+        .map(|p| p.big_wave)
         .collect();
     assert_eq!(saved, views);
     assert_eq!(h.app.settings.deck_sizes, sizes[..]);
@@ -2036,17 +2034,13 @@ fn a_hidden_readout_is_saved_for_the_row_and_read_back() {
 
 #[test]
 fn stem_lanes_above_the_decks_fit_in_the_waveform_s_strip() {
-    use crate::deck_view::{BigView, DeckParts, DeckSize, WaveAbove};
+    use crate::deck_view::{BigView, BigWave, DeckParts, DeckSize};
     let mut h = Harness::new("stems-above");
     let Some(file) = factory_stem_copy(&h.dir) else {
         return;
     };
-    let above = |wave| {
-        DeckParts::default()
-            .with_big_view(BigView::StemLanes)
-            .with_position(wave)
-    };
-    h.app.decks[0].set_layout(DeckSize::Full, above(WaveAbove::Big));
+    let above = DeckParts::default().with_big_wave(BigWave::Above);
+    h.app.decks[0].set_layout(DeckSize::Full, above);
     let id = h.app.browser.add_files(&[file])[0];
     h.app.load_from_library(0, id);
     h.until_engine("deck A plays stems", |s| s.decks[0].stems);
@@ -2058,14 +2052,6 @@ fn stem_lanes_above_the_decks_fit_in_the_waveform_s_strip() {
         Some(91.0),
         "the lanes take the waveform's strip"
     );
-    h.app.decks[0].set_parts(above(WaveAbove::Small));
-    h.frame();
-    assert_eq!(
-        h.app.decks[0].parallel_strip(),
-        Some(35.0),
-        "the small strip shows the waveform"
-    );
-    h.app.decks[0].set_parts(above(WaveAbove::Big).with_big_view(BigView::Waveform));
     h.frame();
     assert_eq!(h.app.decks[1].parallel_strip(), Some(91.0), "B follows A");
 }
@@ -2102,30 +2088,27 @@ fn the_deck_menu_changes_the_shared_layout_settings() {
 
 #[test]
 fn each_row_keeps_its_own_big_view_and_the_overviews_share_their_mode() {
-    use crate::deck_view::{BigView, DeckEvent, DeckParts, DeckSize, LayoutEdit, WaveAbove};
+    use crate::deck_view::{BigWave, DeckEvent, DeckParts, DeckSize, LayoutEdit};
     use crate::waveform::{WaveMode, WaveStyle};
     let mut h = Harness::new("row-big-view");
     h.frame();
     let before = h.app.decks[0].parts();
     h.app.decks[2].set_layout(
         DeckSize::Full,
-        DeckParts::default()
-            .with_big_view(BigView::Off)
-            .with_position(WaveAbove::Small),
+        DeckParts::default().with_big_wave(BigWave::Off),
     );
     h.frame();
     for d in [2, 3] {
         let deck = &h.app.decks[d];
         assert_eq!(deck.size(), DeckSize::Full, "deck {d}");
-        assert_eq!(deck.parts().position, WaveAbove::Small, "deck {d}");
-        assert_eq!(deck.parts().big_view, BigView::Off, "deck {d}");
+        assert_eq!(deck.parts().big_wave, BigWave::Off, "deck {d}");
     }
     for d in [0, 1] {
         assert_eq!(h.app.decks[d].parts(), before, "row A/B keeps its own");
     }
-    let kept = h.app.settings.deck_parts.map(|p| p.big_view);
-    assert_eq!(kept[2..], [BigView::Off; 2], "kept for row C/D");
-    assert_eq!(kept[..2], [before.big_view; 2], "and row A/B's for A/B");
+    let kept = h.app.settings.deck_parts.map(|p| p.big_wave);
+    assert_eq!(kept[2..], [BigWave::Off; 2], "kept for row C/D");
+    assert_eq!(kept[..2], [before.big_wave; 2], "and row A/B's for A/B");
     let edit = LayoutEdit::OverviewMode(WaveMode::FullSpectrogram);
     h.app.handle_deck_events(vec![DeckEvent::Layout(edit)]);
     h.frame();
@@ -2411,11 +2394,6 @@ fn the_stem_lanes_fill_in_as_the_stems_are_separated() {
         app.decks[0].track_id() == Some(ids[0]) && !app.decks[0].is_busy()
     });
     h.until_engine("the engine has the track", |s| s.decks[0].loaded);
-    let deck = &mut h.app.decks[0];
-    deck.set_parts(
-        deck.parts()
-            .with_big_view(crate::deck_view::BigView::StemLanes),
-    );
     let ctx = h.ctx.clone();
     h.app.start_live_stems(0, &ctx);
     h.until("the job ends without a model", |app| {

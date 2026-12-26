@@ -729,8 +729,8 @@ B's, the line over the lower decks C and D's. The edge lights up in the
 accent colour under the pointer, like the edge of the library's left pane; a
 double-click goes back to the row's usual height. The decks and the other
 row's waveforms keep their size: the library gives the room, down to its
-least height. The big strip never gets too short for its stem controls, the
-small one never shorter than usual. In a window too short for the heights
+least height. A strip dragged too short for its stem controls hands them to
+the decks (`strip::room`), and takes them back when it is taller. In a window too short for the heights
 kept, the strips take what there is, C and D's giving way first.
 
 ## Fingers on a waveform
@@ -818,7 +818,15 @@ A DVS deck has no CUP (the record plays the deck). Its tempo and pitch
 readouts follow the record through a
 short lag so the number can be read. In learn mode each type's entry carries its
 mapping (the deck type switch, Live Input, DVS). The deck count sits under
-the readouts, so no column is taller than the big view's.
+the readouts, so no column is taller than the overview's.
+
+The big waveform is one choice in that panel (`BigWave`): off, in the deck,
+above the decks (a strip per deck, its height dragged with the mouse) or
+interleaved (the two decks of a row in one strip, half a wave each). In the
+deck and above, a track's stems split it into a lane each, with the stems'
+controls in front of the lanes; interleaved shows whole waveforms. Whenever
+the controls have no place on the big waveform (off, interleaved, or a strip
+too short for them) they take a row in the deck, Micro included.
 
 A Live Input deck plays an audio input, so it shows none of a track deck's
 controls: no sync row (SYNC, MASTER, phase meter, bends), no tempo fader,

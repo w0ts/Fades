@@ -6,9 +6,7 @@ use fades_engine::{
 };
 
 use crate::audio_watch::{Done, Origin, Started};
-use crate::deck_view::{
-    DeckView, ZoomKind, big_view_deck, by_row, row_lead, split_all, with_own_lanes,
-};
+use crate::deck_view::{DeckView, ZoomKind, big_view_deck, by_row, row_lead, split_all};
 #[cfg(target_os = "macos")]
 use crate::menu;
 use crate::prefs::Settings;
@@ -48,8 +46,7 @@ impl App {
     }
 
     /// The Big View position action: each row's big view in the deck or
-    /// above the decks (in the strip last picked), as a click on the deck
-    /// of the row whose big view the row shows. The sizes stay.
+    /// above the decks, as last picked there. The sizes stay.
     pub(crate) fn toggle_big_view_position(&mut self) {
         for deck in self.row_big_view_decks() {
             self.decks[deck].toggle_big_view_position();
@@ -57,17 +54,8 @@ impl App {
         self.share_deck_layout();
     }
 
-    /// The stem lanes action: a click on "Stem lanes when available" on
-    /// each row's deck that shows the row's big view.
-    pub(crate) fn toggle_stem_lanes(&mut self) {
-        for deck in self.row_big_view_decks() {
-            self.decks[deck].toggle_stem_lanes();
-        }
-        self.share_deck_layout();
-    }
-
-    /// The interleave action: a click on its entry on each row's deck that
-    /// shows the row's big view.
+    /// The interleave action: each row's decks interleaved, or with a strip
+    /// each.
     pub(crate) fn toggle_interleaved(&mut self) {
         for deck in self.row_big_view_decks() {
             self.decks[deck].toggle_interleaved();
@@ -868,21 +856,9 @@ impl App {
     /// Every deck takes the size and parts the settings keep for its row
     /// (its row's first deck's, for settings saved with one per deck).
     pub(crate) fn restore_deck_layouts(&mut self) {
-        // A deck's own lanes switch is kept in a row with an Overbridge
-        // deck (one that comes back later takes its own then: `live`).
-        let own = self.settings.deck_parts;
-        let parts = by_row(own);
-        let boxed = |d: usize| self.decks[d].plays_a_box();
         let rows = (
             by_row(self.settings.deck_sizes),
-            std::array::from_fn(|d| {
-                let lead = row_lead(d);
-                if boxed(lead) || boxed(lead + 1) {
-                    with_own_lanes(parts[d], own[d])
-                } else {
-                    parts[d]
-                }
-            }),
+            by_row(self.settings.deck_parts),
         );
         // The sizes alone and the position in the parts (settings saved
         // with it in the sizes read the picture they showed). Each row
@@ -912,16 +888,9 @@ impl App {
             }
             rows_done.push(lead);
             let layout = layouts[d];
-            // A row with an Overbridge deck: each deck keeps its own lanes
-            // switch (the User, 2026-12-23).
-            let own_lanes = self.decks[lead].plays_a_box() || self.decks[lead + 1].plays_a_box();
             for deck in [lead, lead + 1] {
                 self.settings.deck_sizes[deck] = layout.0;
-                self.settings.deck_parts[deck] = if own_lanes && deck != d {
-                    with_own_lanes(layout.1, layouts[deck].1)
-                } else {
-                    layout.1
-                };
+                self.settings.deck_parts[deck] = layout.1;
             }
         }
         if rows_done.is_empty() {

@@ -8,13 +8,14 @@ use eframe::egui::Rect;
 
 use super::column_buttons::{ipad, window};
 use super::{Harness, Slide, phone, settle, tablet};
+use crate::deck_view::BigWave;
 
 /// `h` with `decks` decks on the main screen, interleaved or not.
 fn main(mut h: Harness, decks: usize, interleaved: bool) -> Harness {
     h.app.settings.deck_count = decks;
     h.app.settings.hub_main = true;
     h.app.settings.main_four = decks == 4;
-    if h.app.decks[0].parts().paired_lanes != interleaved {
+    if (h.app.decks[0].parts().big_wave == BigWave::Interleaved) != interleaved {
         h.app.toggle_interleaved();
     }
     settle(&mut h);
@@ -123,8 +124,8 @@ fn pictures_of_interleaved_decks() {
                 .save(dir.join(format!("{name}-{look}.png")))
                 .unwrap();
         };
-        shoot(&mut h, "stems");
-        h.app.toggle_stem_lanes();
-        shoot(&mut h, "waveform");
+        shoot(&mut h, "together");
+        h.app.toggle_interleaved();
+        shoot(&mut h, "apart");
     }
 }

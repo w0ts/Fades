@@ -36,7 +36,6 @@ mod header;
 pub mod heights;
 mod held_popup;
 mod interleave;
-pub use interleave::Shared;
 mod keep;
 pub(crate) mod layout_menu;
 #[cfg(test)]
@@ -58,9 +57,7 @@ mod tempo_smooth;
 mod wave_scale;
 mod waveforms;
 
-pub use big_view::{
-    BigView, StemPlace, big_view_deck, position_toggled, split_all, with_own_lanes,
-};
+pub use big_view::{BigView, BigWave, big_view_deck, split_all};
 pub use pad_panel::{PadLabel, PadModeView};
 use parts::Area;
 pub use parts::{DeckParts, LayoutEdit, by_row, row_lead};
@@ -349,14 +346,10 @@ impl DeckSize {
         }
     }
 
-    /// The position an earlier parallel value joined to its size (`None`
-    /// for a size alone).
-    pub fn saved_position(self) -> Option<WaveAbove> {
-        match self {
-            Self::ParallelSlim | Self::ParallelSlimAdvanced => Some(WaveAbove::Small),
-            Self::ParallelFull | Self::ParallelFullAdvanced => Some(WaveAbove::Big),
-            _ => None,
-        }
+    /// An earlier value that joined the big waveform above the decks to a
+    /// size.
+    pub fn parallel(self) -> bool {
+        self != self.base()
     }
 
     pub fn name(self) -> &'static str {
@@ -383,28 +376,6 @@ impl DeckSize {
     /// Sizes that show the Move/Cue/Grid panel under the deck.
     pub fn advanced(self) -> bool {
         self.base() == Self::Advanced
-    }
-}
-
-/// Where the decks' big view is: in the deck, or in a strip above the
-/// decks, small or big. One choice for the four decks, whatever their size.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub enum WaveAbove {
-    #[default]
-    Off,
-    Small,
-    Big,
-}
-
-impl WaveAbove {
-    pub const ALL: [Self; 3] = [Self::Off, Self::Small, Self::Big];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Off => "In the deck",
-            Self::Small => "Above, small",
-            Self::Big => "Above, big",
-        }
     }
 }
 
@@ -762,9 +733,9 @@ pub struct DeckView {
     overview_texture: Option<(egui::TextureHandle, OverviewKey)>,
     rect: Option<Rect>,
     wave_rect: Option<Rect>,
-    /// The strip above the decks the layout gives this deck, whatever its
-    /// own size (`strip::shared`); the stored size stays as it is.
-    strip_given: WaveAbove,
+    /// The layout gives this deck a strip above the decks, whatever its own
+    /// parts (`strip::shared`); the stored ones stay as they are.
+    strip_given: bool,
     pub(crate) zoom_height: f32,
     /// The deck's height, card included (from the plan).
     pub height: f32,
@@ -935,7 +906,7 @@ impl DeckView {
             overview_texture: None,
             rect: None,
             wave_rect: None,
-            strip_given: WaveAbove::Off,
+            strip_given: false,
             zoom_height: 80.0,
             height: 300.0,
             overflow: 0.0,
@@ -1981,29 +1952,25 @@ impl DeckView {
         } else {
             self.size
         };
-        heights::Kind::of(size, self.own_position(), self.sample_deck.is_some())
-    }
-
-    /// Where the deck shows its big view: the decks' position (a Micro
-    /// deck shows it only above the decks: `big_view::position_shows`).
-    fn own_position(&self) -> WaveAbove {
-        if self.touch_hub {
+        let wave = if self.touch_hub {
             // The hub gives every deck its strip (`give_strip`).
-            return WaveAbove::Off;
-        }
-        self.parts.position
+            BigWave::InDeck
+        } else {
+            self.parts.big_wave
+        };
+        heights::Kind::of(size, wave, self.sample_deck.is_some())
     }
 
     /// The deck's shape from its own size alone.
     fn own_shape(&self) -> heights::DeckShape {
         heights::DeckShape {
             kind: self.own_kind(),
-            // The hub always shows the big view, even when the desktop's
+            // The hub always shows the big waveform, even when the desktop's
             // layout hides it.
-            big_view: if self.touch_hub {
-                self.parts.big_view.unhidden(self.show_stems)
+            big_wave: if self.touch_hub {
+                self.parts.with_big_wave_shown().big_wave
             } else {
-                self.parts.big_view
+                self.parts.big_wave
             },
             // A Digitone II's track groups are its Overbridge deck's stems.
             stems: self.show_stems
@@ -2013,10 +1980,10 @@ impl DeckView {
                     || self.dn2.look.as_ref().is_some_and(crate::dn2::Look::groups)),
             // On the touch hub the stem controls live in the decks only,
             // never on the big waveform.
-            stem_place: if self.touch_hub {
-                StemPlace::InDeck
+            strip: if self.touch_hub {
+                strip::Room::Waves
             } else {
-                self.parts.stem_place(self.own_position())
+                strip::room(self.strip_height.unwrap_or(strip::USUAL))
             },
             pad_modes: self.pad_modes.is_some(),
             panel: self.panel,
@@ -2112,7 +2079,9 @@ impl DeckView {
             }
             heights::Kind::Micro { .. } => {
                 self.header_band(ui, state, sync, out);
-                self.band(ui, heights::micro_strip(inner), |this, ui| {
+                self.stem_controls_band(ui, shape, out);
+                let strip = heights::micro_strip(inner, shape.stem_room(self.split));
+                self.band(ui, strip, |this, ui| {
                     this.overview_row(ui, state, true, out);
                 });
             }
@@ -2262,15 +2231,19 @@ impl DeckView {
         });
     }
 
-    /// The big view that shows, above the decks (`above`) or in the deck:
-    /// the lanes need a track with stems and the stems feature; above the
-    /// decks the big strip too (the small strip shows the waveform). In
-    /// the deck they show with one row of decks and two alike.
-    fn big_shown(&self, above: bool) -> BigView {
-        if above {
-            self.shape().big_above()
-        } else {
-            self.shape().big_in_deck()
+    /// The stems' controls on a row of the deck's own, where the big view
+    /// would be, when they have no other place.
+    fn stem_controls_band(
+        &mut self,
+        ui: &mut Ui,
+        shape: heights::DeckShape,
+        out: &mut Vec<Command>,
+    ) {
+        if shape.stem_controls() {
+            let two_rows = self.split.stems;
+            self.band(ui, stem_row::controls_height(two_rows), |this, ui| {
+                this.stem_controls_row(ui, two_rows, out);
+            });
         }
     }
 
@@ -2290,29 +2263,14 @@ impl DeckView {
         // row, above the whole-track strip.
         match shape.big_in_deck() {
             BigView::Off => {}
-            view if shape.stem_column() => {
-                // The lanes, or the waveform, with the stems' controls in
-                // a column at their left: as tall as the waveform with a
-                // row of the controls.
+            BigView::StemLanes => {
+                // The stems' controls in a column at the lanes' left: as
+                // tall as the waveform with a row of the controls.
                 let height = heights::lanes_band(self.zoom_height, self.split);
                 let lane = stem_row::lane_in(height);
-                let lanes = view == BigView::StemLanes;
                 self.band(ui, height, |this, ui| {
                     this.area(ui, Area::BigView, |this, ui| {
-                        let lanes = (lanes, true);
-                        this.stem_row(ui, state, (lane, ZoomKind::Deck), lanes, out);
-                    });
-                });
-            }
-            // The lanes without their controls: these have their row
-            // under them.
-            BigView::StemLanes => {
-                let zoom = self.zoom_height;
-                self.band(ui, zoom + UNDER_ZOOM, |this, ui| {
-                    this.area(ui, Area::BigView, |this, ui| {
-                        let lane = stem_row::lane_in(zoom);
-                        let lanes = (true, false);
-                        this.stem_row(ui, state, (lane, ZoomKind::Deck), lanes, out);
+                        this.stem_row(ui, state, (lane, ZoomKind::Deck), true, out);
                     });
                 });
             }
@@ -2323,15 +2281,7 @@ impl DeckView {
                 });
             }
         }
-        // The stems' controls where the big view would be, when the deck
-        // shows none of its own (the parts under it stay where they are),
-        // or under it when they are asked in the deck.
-        if shape.stem_controls(self.split) {
-            let two_rows = self.split.stems;
-            self.band(ui, stem_row::controls_height(two_rows), |this, ui| {
-                this.stem_controls_row(ui, two_rows, out);
-            });
-        }
+        self.stem_controls_band(ui, shape, out);
         self.band(ui, heights::overview_row(small), |this, ui| {
             this.area(ui, Area::Overview, |this, ui| {
                 this.overview_row(ui, state, false, out);
@@ -2430,27 +2380,16 @@ impl DeckView {
     /// The height of the strip this deck shows above the decks (its big
     /// view there), unless the big view is hidden: the same for the
     /// waveform and the stem lanes, which shrink to fit it, and the same
-    /// with or without a track (`strip::height`).
+    /// with or without a track, so the rows never move on a load.
     pub fn parallel_strip(&self) -> Option<f32> {
-        let wave = strip::wave_height(self.strip_wave());
-        strip::height(wave, self.big_shown(true)).map(|h| self.strip_height.unwrap_or(h))
+        (self.shape().big_above() != BigView::Off)
+            .then(|| self.strip_height.unwrap_or(strip::USUAL))
     }
 
-    /// The strip above the decks the deck shows its big view in: its own
-    /// size's or the one the layout gives it, `Off` for none.
-    pub(crate) fn strip_wave(&self) -> WaveAbove {
-        self.shape().kind.above()
-    }
-
-    /// The strip the deck's own size asks for and shows, for the layout
-    /// to share (`strip::shared`): `Off` when its big view is hidden.
-    pub fn strip_asked(&self) -> WaveAbove {
-        let own = strip::wave_height(self.own_position());
-        if strip::height(own, self.own_shape().big_above()).is_some() {
-            self.own_position()
-        } else {
-            WaveAbove::Off
-        }
+    /// Whether the deck's own parts ask for a strip, for the layout to
+    /// share (`strip::shared`).
+    pub fn strip_asked(&self) -> bool {
+        self.own_shape().big_above() != BigView::Off
     }
 
     /// Whether a tap on the cover opens the library.
@@ -2516,7 +2455,7 @@ impl DeckView {
         self.perform = perform;
     }
 
-    /// The strip above the deck `height` tall, or its size's own for `None`.
+    /// The strip above the deck `height` tall, or the usual for `None`.
     pub fn set_strip_height(&mut self, height: Option<f32>) {
         self.strip_height = height;
     }
@@ -2541,9 +2480,9 @@ impl DeckView {
             + self.perform_overview(full)
     }
 
-    /// The strip the layout gives the deck (`strip::shared`).
-    pub fn give_strip(&mut self, wave: WaveAbove) {
-        self.strip_given = wave;
+    /// Whether the layout gives the deck a strip (`strip::shared`).
+    pub fn give_strip(&mut self, given: bool) {
+        self.strip_given = given;
     }
 
     /// The strip above the decks: the big waveform or the stem lanes, with
@@ -2578,8 +2517,7 @@ impl DeckView {
     }
 
     /// The big view in the strip above the decks, with the stems' controls
-    /// when they are asked there; where its waveforms are, when the
-    /// controls or the lanes take part of it.
+    /// when they fit there; where its waveforms are, when it is lanes.
     fn strip_view(
         &mut self,
         ui: &mut Ui,
@@ -2588,31 +2526,17 @@ impl DeckView {
         out: &mut Vec<Command>,
     ) -> Option<Rect> {
         let shape = self.shape();
-        let controls = shape.stem_on_strip(self.split);
-        let lanes = shape.big_above() == BigView::StemLanes;
-        if controls && self.strip_wave() == WaveAbove::Small {
-            // Too short for lanes: the controls on a row over the waveform.
-            let row = vec2(ui.available_width(), stem_row::controls_height(false));
-            ui.allocate_ui_with_layout(row, Layout::top_down(Align::Min), |ui| {
-                self.stem_controls_row(ui, false, out);
-            });
-            let rest = stem_row::under_controls(height);
-            let wave = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), rest));
-            self.zoom_view(ui, state, rest, out);
-            Some(wave)
-        } else if lanes || controls {
-            let mut waves = None;
-            self.area(ui, Area::BigView, |this, ui| {
-                ui.set_min_size(vec2(ui.available_width(), height));
-                let lane = stem_row::lane_in(height);
-                let kind = (lane, ZoomKind::Strip);
-                waves = this.stem_row(ui, state, kind, (lanes, controls), out);
-            });
-            waves
-        } else {
+        if shape.big_above() != BigView::StemLanes {
             self.zoom_view(ui, state, height, out);
-            None
+            return None;
         }
+        let mut waves = None;
+        self.area(ui, Area::BigView, |this, ui| {
+            ui.set_min_size(vec2(ui.available_width(), height));
+            let kind = (stem_row::lane_in(height), ZoomKind::Strip);
+            waves = this.stem_row(ui, state, kind, shape.stem_on_strip(), out);
+        });
+        waves
     }
 
     /// The parts the deck shows, with the panel it has open.
@@ -2649,13 +2573,13 @@ impl DeckView {
     /// Whether the stems' controls are on a row of the deck's own.
     #[cfg(test)]
     pub fn stems_on_own_row(&self) -> bool {
-        self.shape().stem_controls(self.split)
+        self.shape().stem_controls()
     }
 
     /// Whether the stems' controls are on the big view above the decks.
     #[cfg(test)]
     pub fn stems_on_strip(&self) -> bool {
-        self.shape().stem_on_strip(self.split)
+        self.shape().stem_on_strip()
     }
 
     /// The deck's least height, card included, where it is placed now.
@@ -3149,23 +3073,21 @@ mod tests {
     }
 
     #[test]
-    fn the_position_is_not_a_size() {
+    fn the_big_waveform_is_not_a_size() {
         let mut deck = DeckView::new(0);
-        deck.set_layout(
-            DeckSize::Advanced,
-            DeckParts::default().with_position(WaveAbove::Big),
-        );
+        let above = DeckParts::default().with_big_wave(BigWave::Above);
+        deck.set_layout(DeckSize::Advanced, above);
         assert_eq!(deck.size(), DeckSize::Advanced);
         assert_eq!(deck.panel, Some(PanelTab::Cue));
-        assert_eq!(deck.own_position(), WaveAbove::Big);
         deck.set_size(DeckSize::Micro);
-        assert_eq!(deck.parts().position, WaveAbove::Big, "kept");
+        assert_eq!(deck.parts().big_wave, BigWave::Above, "kept");
         // The User, 2026-12-21: Micro shows it above the decks too.
-        assert_eq!(deck.own_position(), WaveAbove::Big, "Micro shows it");
-        // An earlier parallel size reads as its size and position.
-        deck.set_layout(DeckSize::ParallelSlimAdvanced, DeckParts::default());
+        assert!(deck.parallel_strip().is_some(), "Micro shows it");
+        // An earlier parallel size reads as its size, the waveform above.
+        let in_deck = above.with_big_wave(BigWave::InDeck);
+        deck.set_layout(DeckSize::ParallelSlimAdvanced, in_deck);
         assert_eq!(deck.size(), DeckSize::Advanced);
-        assert_eq!(deck.parts().position, WaveAbove::Small);
+        assert_eq!(deck.parts().big_wave, BigWave::Above);
     }
 
     #[test]

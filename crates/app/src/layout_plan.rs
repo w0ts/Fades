@@ -199,7 +199,7 @@ fn plan_with(input: &Input, compact: &dyn Fn(usize) -> bool) -> Plan {
 mod tests {
     use super::*;
     use crate::arrangement::arrange;
-    use crate::deck_view::{BigView, DeckSize, PanelTab, WaveAbove};
+    use crate::deck_view::{BigWave, DeckSize, PanelTab};
     use crate::mixer_layout::Layout;
 
     const FACTS: Facts = Facts {
@@ -210,16 +210,16 @@ mod tests {
     };
 
     fn shape(size: DeckSize) -> DeckShape {
-        shaped(size, WaveAbove::Off)
+        shaped(size, BigWave::InDeck)
     }
 
-    /// A deck of `size` with the decks' big view at `wave`.
-    fn shaped(size: DeckSize, wave: WaveAbove) -> DeckShape {
+    /// A deck of `size` with the big waveform `wave`.
+    fn shaped(size: DeckSize, wave: BigWave) -> DeckShape {
         DeckShape {
             kind: Kind::of(size, wave, false),
-            big_view: BigView::StemLanes,
+            big_wave: wave,
             stems: false,
-            stem_place: crate::deck_view::StemPlace::OnBigView,
+            strip: crate::deck_view::strip::Room::Controls,
             pad_modes: false,
             panel: None,
             confirm_autogrid: false,
@@ -327,30 +327,23 @@ mod tests {
         // The first row with C and D under it: its decks and its mixer keep
         // their widths and their mixer its form; the row only gets shorter.
         use crate::mixer_layout::Levels;
-        let sizes = [
-            (DeckSize::Micro, WaveAbove::Off),
-            (DeckSize::Essential, WaveAbove::Off),
-            (DeckSize::Full, WaveAbove::Off),
-            (DeckSize::Full, WaveAbove::Small),
-            (DeckSize::Full, WaveAbove::Big),
-        ];
+        let sizes = [DeckSize::Micro, DeckSize::Essential, DeckSize::Full];
         let panels = [None, Some(PanelTab::Move), Some(PanelTab::Cue)];
         let stem_knobs = Channel {
             levels: Levels::StemKnobs,
             ..Channel::default()
         };
         for size in sizes {
-            for big_view in BigView::ALL {
+            for wave in BigWave::ALL {
                 for panel in panels {
                     for (stems, pad_modes) in [(false, false), (true, false), (true, true)] {
                         for crossfader in [false, true] {
                             for width in [1100.0, 1500.0, 2576.0] {
                                 let deck = DeckShape {
-                                    big_view,
                                     stems,
                                     pad_modes,
                                     panel,
-                                    ..shaped(size.0, size.1)
+                                    ..shaped(size, wave)
                                 };
                                 let channel = if stems {
                                     stem_knobs
@@ -372,7 +365,7 @@ mod tests {
                                 };
                                 let (two, four) = (planned(2), planned(4));
                                 let what = format!(
-                                    "{size:?} {big_view:?} {panel:?} stems {stems} pads {pad_modes} \
+                                    "{size:?} {wave:?} {panel:?} stems {stems} pads {pad_modes} \
                                      crossfader {crossfader} {width}"
                                 );
                                 let (a, b) = (&two.rows[0], &four.rows[0]);
@@ -395,7 +388,7 @@ mod tests {
     #[test]
     fn the_strips_sit_above_one_row_and_between_two() {
         let arrangement = arrange(4, &[false; 4]);
-        let decks = [shaped(DeckSize::Full, WaveAbove::Big); 4];
+        let decks = [shaped(DeckSize::Full, BigWave::Above); 4];
         let input = |arrangement| Input {
             width: 1500.0,
             arrangement,

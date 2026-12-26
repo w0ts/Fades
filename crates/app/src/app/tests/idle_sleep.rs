@@ -183,10 +183,10 @@ fn asleep_the_screen_only_beats_and_awake_it_runs_on() {
 fn a_key_wakes_it_in_the_same_frame_and_is_carried_out() {
     let mut h = on_battery("idle-wake-key");
     put_to_sleep(&mut h);
-    let before: Vec<_> = h.app.decks.iter().map(|d| d.parts().position).collect();
+    let before: Vec<_> = h.app.decks.iter().map(|d| d.parts().big_wave).collect();
     frame_with(&mut h, vec![key(egui::Key::M)]);
     assert!(!h.app.idle.asleep(), "awake at once");
-    let after: Vec<_> = h.app.decks.iter().map(|d| d.parts().position).collect();
+    let after: Vec<_> = h.app.decks.iter().map(|d| d.parts().big_wave).collect();
     assert_ne!(before, after, "the key that woke it moved the big view");
 }
 

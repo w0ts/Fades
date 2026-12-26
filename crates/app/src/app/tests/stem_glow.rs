@@ -48,11 +48,6 @@ fn a_decks_stem_lanes_glow_along_their_centre_line() {
         app.decks[0].track_id() == Some(ids[0]) && !app.decks[0].is_busy()
     });
     h.until_engine("the engine has the track", |s| s.decks[0].loaded);
-    let deck = &mut h.app.decks[0];
-    deck.set_parts(
-        deck.parts()
-            .with_big_view(crate::deck_view::BigView::StemLanes),
-    );
     let ctx = h.ctx.clone();
     h.app.start_live_stems(0, &ctx);
     h.until("the job ends without a model", |app| {

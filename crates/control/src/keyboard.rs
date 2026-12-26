@@ -303,7 +303,6 @@ fn screen_rows() -> Vec<Mapping> {
         key("Tab", Action::LayoutNext),
         key("M", Action::BigViewPosition),
         key(",", Action::FxRowToggle),
-        key(".", Action::StemLanesToggle),
         key("/", Action::InterleaveToggle),
     ]
 }

@@ -361,7 +361,7 @@ fn the_hub_mixer_runs_c_a_b_d_with_the_tabs_over_their_strips() {
 // Micro) never turn the hub's decks into mini players or take their strips.
 
 use crate::deck_view::heights::Kind;
-use crate::deck_view::{BigView, DeckParts, DeckSize, WaveAbove};
+use crate::deck_view::{BigWave, DeckParts, DeckSize};
 
 /// The desktop's own look is `sizes` and `parts` on every deck.
 fn desktop_look(h: &mut Harness, sizes: DeckSize, parts: DeckParts) {
@@ -431,11 +431,7 @@ fn micro_desktop_decks_do_not_make_the_hub_decks_mini_players() {
 #[test]
 fn a_hidden_big_view_on_the_desktop_does_not_take_the_hub_waves() {
     let mut h = tablet("hub-big-off");
-    let hidden = DeckParts {
-        big_view: BigView::Off,
-        position: WaveAbove::Off,
-        ..DeckParts::default()
-    };
+    let hidden = DeckParts::default().with_big_wave(BigWave::Off);
     desktop_look(&mut h, DeckSize::Full, hidden);
     assert_hub_screens(&mut h);
 }
@@ -473,17 +469,14 @@ fn a_saved_layout_with_micro_decks_loaded_on_the_hub_does_not_leak_in() {
 #[test]
 fn the_hub_leaves_the_desktop_sizes_and_parts_as_they_were() {
     let mut h = tablet("hub-keeps");
-    let parts = DeckParts {
-        position: WaveAbove::Small,
-        ..DeckParts::default()
-    };
+    let parts = DeckParts::default().with_big_wave(BigWave::Above);
     desktop_look(&mut h, DeckSize::Micro, parts);
     assert_hub_screens(&mut h);
     assert_eq!(h.app.settings.deck_sizes, [DeckSize::Micro; 4]);
     assert_eq!(h.app.settings.deck_parts, [parts; 4]);
     for deck in &h.app.decks {
         assert_eq!(deck.size(), DeckSize::Micro);
-        assert_eq!(deck.parts().position, WaveAbove::Small);
+        assert_eq!(deck.parts().big_wave, BigWave::Above);
     }
     // Back on the desktop the decks look as the desktop's layout says.
     h.app.settings.compact_hub = false;
@@ -491,9 +484,7 @@ fn the_hub_leaves_the_desktop_sizes_and_parts_as_they_were() {
     for deck in &h.app.decks {
         assert_eq!(
             deck.shape().kind,
-            Kind::Micro {
-                wave_above: WaveAbove::Small
-            },
+            Kind::Micro { above: true },
             "the desktop's own look, its big view in the strip"
         );
     }

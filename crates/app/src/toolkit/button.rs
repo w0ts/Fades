@@ -91,17 +91,12 @@ pub enum Icon {
     Flag,
     /// A sine wave across, two periods.
     Wave,
-    /// Four thin bars stacked: one lane per stem.
-    Lanes,
     LanePairs,
     /// A deck outline with a bar inside along its top: the waveform in the
     /// deck.
     WaveInDeck,
-    /// A thin bar over a deck outline: the small strip above the decks.
-    WaveAboveSmall,
-    /// A thick bar over a short deck outline: the big strip above the
-    /// decks.
-    WaveAboveBig,
+    /// A thick bar over a short deck outline: a strip above the decks.
+    WaveAbove,
     /// Three bars side by side, tall, middle and short: low, mid and high.
     Bands,
     /// Six thin bars standing on a line, rising then falling: a spectrum.
@@ -618,11 +613,9 @@ pub fn paint_icon(painter: &Painter, c: Pos2, icon: Icon, ink: Color32) {
         Icon::Beats => icons::beats(painter, c, ink),
         Icon::Flag => icons::flag(painter, c, ink),
         Icon::Wave => icons::wave(painter, c, ink),
-        Icon::Lanes => icons::lanes(painter, c, ink),
         Icon::LanePairs => icons::lane_pairs(painter, c, ink),
         Icon::WaveInDeck => icons::wave_in_deck(painter, c, ink),
-        Icon::WaveAboveSmall => icons::wave_above(painter, c, ink, 2.0),
-        Icon::WaveAboveBig => icons::wave_above(painter, c, ink, 6.0),
+        Icon::WaveAbove => icons::wave_above(painter, c, ink, 6.0),
         Icon::Bands => icons::bands(painter, c, ink),
         Icon::Spectrum => icons::spectrum(painter, c, ink),
         Icon::Mono => icons::mono(painter, c, ink),

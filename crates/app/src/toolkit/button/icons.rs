@@ -170,12 +170,6 @@ pub fn wave(painter: &Painter, c: Pos2, ink: Color32) {
     painter.add(Shape::line(points, Stroke::new(1.6, ink)));
 }
 
-pub fn lanes(painter: &Painter, c: Pos2, ink: Color32) {
-    for y in [-6.0, -2.0, 2.0, 6.0] {
-        painter.rect_filled(across(c, y - 1.1, y + 1.1), 0.0, ink);
-    }
-}
-
 /// Two lanes, each a line with a stem above and one below.
 pub fn lane_pairs(painter: &Painter, c: Pos2, ink: Color32) {
     for y in [-4.0, 4.0] {

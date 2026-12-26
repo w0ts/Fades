@@ -358,7 +358,7 @@ fn a_live_c_shows_its_input_in_the_place_it_leaves() {
 fn a_live_input_records_what_comes_in_into_the_deck_s_strip_above_the_decks() {
     // As an Overbridge deck's box (the User, 2026-12-21): the same history.
     let (mut h, mut input) = live_a("live-strip");
-    super::layout::set_row_at(&mut h, 0, crate::deck_view::WaveAbove::Big);
+    super::layout::set_row_at(&mut h, 0, crate::deck_view::BigWave::Above);
     let parts = h.app.decks[0].parts();
     h.app.decks[0].set_layout(crate::deck_view::DeckSize::Full, parts);
     let mut at = 0;
