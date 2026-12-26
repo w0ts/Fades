@@ -317,6 +317,16 @@ enum Needle {
     Up,
 }
 
+/// What the first read of the record on a track does to the deck.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum FirstRead {
+    /// It puts the deck at the needle.
+    #[default]
+    Places,
+    /// The User made an adaptive deck jump before it: the deck starts there.
+    KeepsJump,
+}
+
 /// The policy's state between blocks.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Policy {
@@ -344,6 +354,7 @@ pub struct Policy {
     /// last read, moved on at the record's speed); `None` before the first
     /// read of this track and mode.
     record_expect: Option<f64>,
+    first_read: FirstRead,
     /// The deck's track the expectation is for.
     track: Option<u64>,
     /// Time left in which the deck is put back at the needle after a jump
@@ -428,6 +439,7 @@ impl Policy {
             nudge_wait: 0.0,
             candidate: None,
             record_expect: None,
+            first_read: FirstRead::Places,
             track: None,
             refollow_s: 0.0,
             off_s: 0.0,
@@ -468,6 +480,7 @@ impl Policy {
             p.track = Some(deck.track);
             p.candidate = None;
             p.record_expect = None;
+            p.first_read = FirstRead::Places;
             p.past_end_s = 0.0;
         }
         if p.mode != Mode::Absolute || r.past_safe {
@@ -481,6 +494,9 @@ impl Policy {
         if deck.user_jumped && !adaptive {
             p.refollow_s = REFOLLOW_S;
             p.candidate = None;
+        }
+        if deck.user_jumped && adaptive && p.record_expect.is_none() {
+            p.first_read = FirstRead::KeepsJump;
         }
         p.refollow_s = (p.refollow_s - dt).max(0.0);
         // Near the label (the end groove loops) the needle's position is
@@ -728,6 +744,12 @@ impl Policy {
             self.candidate = None;
             return (motion, Correction::None);
         };
+        if std::mem::take(&mut self.first_read) == FirstRead::KeepsJump {
+            // The needle counts from here on.
+            self.record_expect = Some(record_s);
+            (self.landing, self.put_down_at, self.candidate) = (None, None, None);
+            return (motion, Correction::None);
+        }
         // A first read (a new track or mode) or a jump made in the app puts
         // the deck at the needle.
         let placing =

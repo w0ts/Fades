@@ -119,8 +119,25 @@ impl Rig {
                 }
             }
         }
+        self.render();
+    }
+
+    /// What the engine puts out in one block.
+    fn render(&mut self) -> Vec<f32> {
         let mut out = vec![0.0; BLOCK * 2];
         self.renderer.render(&mut out, 2, None);
+        out
+    }
+
+    /// One block with the needle on a record standing still: what is heard.
+    pub fn standing_block(&mut self) -> Vec<f32> {
+        let (l, r) = self.generator.frame(self.cycles);
+        for _ in 0..BLOCK {
+            for v in [0.0, 0.0, l, r] {
+                self.producer.push(v).unwrap();
+            }
+        }
+        self.render()
     }
 
     /// `seconds` of the record at `pitch(t)` (t from 0).

@@ -53,6 +53,9 @@ const SUB_BLOCK: usize = 64;
 const SCRATCH_LAG_S: f64 = 0.02;
 const SCRATCH_SMOOTH_S: f64 = 0.004;
 const MAX_SCRATCH_SPEED: f64 = 8.0;
+/// Under this gain (-60 dB) a deck held by a hand is silent: the hand is
+/// still, the rest is the glide's last trace.
+const INAUDIBLE: f32 = 1e-3;
 const NUDGE_S: f64 = 0.08;
 const MAX_NUDGE_SPEED: f64 = 16.0;
 /// Blocks of look-ahead for the cross-fade between mix and stems.
@@ -1189,6 +1192,7 @@ impl Deck {
         {
             *shadow = (*shadow + step).min(frames as f64);
         }
+        self.land_held_jump();
         if let Some(target) = self.scratch {
             self.stretching = false;
             self.render_scratch(layers, target, out, n);
@@ -1541,6 +1545,7 @@ impl Deck {
             }
             self.snap_share();
             self.seam.stop();
+            self.hold_here();
         }
         if self.keylock && (pending.jump_to.is_some() || pending.keylock.is_some()) {
             if self.handover.on && (pending.then == Transport::Stopped || self.reverse) {
@@ -1994,6 +1999,25 @@ impl Deck {
                 .map_or(target, |l| l.wrap(self.position, target));
             self.scratch = Some(self.position);
             self.scratch_speed = 0.0;
+        }
+    }
+
+    /// A held deck is held where it stands now: it does not glide back to
+    /// where the hand had it before a jump.
+    fn hold_here(&mut self) {
+        if self.scratch.is_some() {
+            self.scratch = Some(self.position);
+            self.scratch_speed = 0.0;
+        }
+    }
+
+    /// A jump asked for while a hand holds the deck lands as soon as nothing
+    /// is heard (the hand is still), not when the hand lets go.
+    fn land_held_jump(&mut self) {
+        let jumps = self.pending.is_some_and(|p| p.jump_to.is_some());
+        if self.scratch.is_some() && jumps && self.gain < INAUDIBLE {
+            self.gain = 0.0;
+            self.apply_pending();
         }
     }
 

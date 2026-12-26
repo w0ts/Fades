@@ -137,3 +137,47 @@ fn near_the_label_an_adaptive_deck_is_moved_by_a_lift_only() {
     put_down(&mut rig, 1.0);
     assert!(rig.position() < 1.0, "{}", rig.position());
 }
+
+/// The User, 2026-12-26: a cue touched on a new track before its record has
+/// turned is where the deck starts; the needle does not take it back.
+#[test]
+fn a_cue_touched_before_the_record_first_turns_is_kept() {
+    for touched in [false, true] {
+        let mut rig = whole_side();
+        rig.play(0.5, |_| 0.0);
+        if touched {
+            seek(&mut rig, 30.0);
+        }
+        rig.play(0.5, |_| 0.0);
+        rig.play(1.0, spin_up);
+        let at = rig.position();
+        assert_eq!(
+            (30.0..31.1).contains(&at),
+            touched,
+            "touched {touched}: at {at}"
+        );
+        if touched {
+            // The needle lifted and put down further on still moves it.
+            let (from, record) = (rig.position(), rig.timecode().record_s.unwrap());
+            put_down(&mut rig, record + 120.0);
+            let moved = rig.position() - from;
+            assert!(moved > 5.0, "moved {moved} s");
+        }
+    }
+    // A track loaded after that starts at the needle again.
+    let mut rig = whole_side();
+    seek(&mut rig, 30.0);
+    rig.play(1.0, spin_up);
+    let samples = vec![0.1; 2 * RATE as usize * TRACK_S as usize];
+    let track = Arc::new(Track::from_stereo(RATE, samples));
+    rig.controller
+        .send(Command::Deck(0, DeckCommand::Load(track)))
+        .unwrap();
+    rig.play(1.0, |_| 1.0);
+    let (at, record) = (rig.position(), rig.timecode().record_s.unwrap());
+    let want = TRACK_S * record / side_s();
+    assert!(
+        (at - want).abs() < 1.5,
+        "at {at}, the needle's place {want}"
+    );
+}
