@@ -100,8 +100,13 @@ fn a_lifted_needle_set_to_play_on_keeps_the_deck_playing() {
 /// record stands still made it sound.
 #[test]
 fn a_cue_touched_under_a_standing_record_moves_the_deck_in_silence() {
-    for braked in [false, true] {
-        let mut rig = stopping(Mode::Absolute, LostSignal::Stop);
+    for (mode, braked) in [
+        (Mode::Absolute, false),
+        (Mode::Absolute, true),
+        (Mode::Relative, false),
+        (Mode::Relative, true),
+    ] {
+        let mut rig = stopping(mode, LostSignal::Stop);
         if braked {
             rig.play(1.5, |_| 1.0);
             rig.play(1.0, |t| (1.0 - 2.0 * t).max(0.0));
@@ -117,14 +122,17 @@ fn a_cue_touched_under_a_standing_record_moves_the_deck_in_silence() {
                 .iter()
                 .fold(peak, |p, v| p.max(v.abs()));
         }
-        assert!(peak < 1e-3, "braked {braked}: heard {peak}");
-        assert!((rig.position() - 30.0).abs() < 0.01, "braked {braked}");
-        if braked {
-            // The record turned again plays on from the cue. (One not read
-            // yet places the deck where the needle is.)
-            rig.play(1.0, spin_up);
-            let at = rig.position();
-            assert!((30.0..31.1).contains(&at), "at {at}");
-        }
+        assert!(peak < 1e-3, "{mode:?} braked {braked}: heard {peak}");
+        assert!(
+            (rig.position() - 30.0).abs() < 0.01,
+            "{mode:?} braked {braked}"
+        );
+        // The record turned plays on from the cue.
+        rig.play(1.0, spin_up);
+        let at = rig.position();
+        assert!(
+            (30.0..31.1).contains(&at),
+            "{mode:?} braked {braked}: at {at}"
+        );
     }
 }
