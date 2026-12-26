@@ -155,7 +155,7 @@ impl Browser {
         let Some(item) = dragged_item(ctx) else {
             return;
         };
-        let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) else {
+        let Some(pos) = pointer_pos(ctx) else {
             return;
         };
         if !ui.clip_rect().contains(pos) {
@@ -183,7 +183,7 @@ impl Browser {
         let Some(drag) = egui::DragAndDrop::payload::<NodeDrag>(ctx) else {
             return;
         };
-        let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) else {
+        let Some(pos) = pointer_pos(ctx) else {
             return;
         };
         if drag.0 == node || !row.contains_pointer() {
@@ -201,6 +201,12 @@ impl Browser {
         }
         drop_line(ui, ui.clip_rect().x_range(), y);
     }
+}
+
+/// Where the pointer is; for a finger just lifted, where it was: it is gone
+/// in the frame that lets go.
+fn pointer_pos(ctx: &egui::Context) -> Option<egui::Pos2> {
+    ctx.input(|i| i.pointer.interact_pos())
 }
 
 /// The line where what is dragged would land.

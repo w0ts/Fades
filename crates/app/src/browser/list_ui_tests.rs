@@ -370,3 +370,52 @@ fn stars_inside_a_selection_rate_the_whole_selection() {
     click(&mut b, &ctx, stars[0].center());
     assert_eq!(ratings(&b), [51, 0, 51]);
 }
+
+/// The User, 2026-12-26 (a friend's report, on a phone): the line showed
+/// where the playlist would land, but the finger lifted moved nothing. A
+/// finger is gone in the frame it lifts; a mouse stays.
+#[test]
+fn a_playlist_let_go_by_a_finger_or_the_mouse_moves_to_the_other_folder() {
+    for (finger, phone) in [(false, false), (true, false), (true, true)] {
+        let case = format!("finger {finger} phone {phone}");
+        let mut b = browser();
+        b.set_phone(phone);
+        let lib = b.library().unwrap();
+        let mut node = |parent, kind, name| lib.create_node(parent, kind, name, None).unwrap();
+        let from = node(None, NodeKind::Folder, "From");
+        let moved = node(Some(from), NodeKind::Playlist, "Moved");
+        let to = node(None, NodeKind::Folder, "Zto");
+        node(Some(to), NodeKind::Playlist, "Beside");
+        b.refresh();
+        let ctx = context();
+        frame(&mut b, &ctx, vec![]);
+        let texts = frame(&mut b, &ctx, vec![]);
+        let place = |name: &str| {
+            let found = texts.iter().find(|(t, _)| t == name);
+            found
+                .unwrap_or_else(|| panic!("{case}: no {name} in {texts:?}"))
+                .1
+        };
+        let (start, end) = (place("Moved").center(), place("Beside"));
+        let end = end.center() + vec2(0.0, 4.0);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut b, &ctx, vec![Event::PointerMoved(start)]);
+        frame(&mut b, &ctx, vec![button(start, true)]);
+        for k in 1..=8 {
+            let at = start + (end - start) * (k as f32 / 8.0);
+            frame(&mut b, &ctx, vec![Event::PointerMoved(at)]);
+        }
+        let mut lifted = vec![button(end, false)];
+        if finger {
+            lifted.push(Event::PointerGone);
+        }
+        frame(&mut b, &ctx, lifted);
+        let parent = b.nodes.iter().find(|n| n.id == moved).unwrap().parent;
+        assert_eq!(parent, Some(to), "{case}");
+    }
+}

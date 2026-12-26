@@ -403,7 +403,10 @@ fn deck_dropped(ui: &Ui, rect: Rect) -> Option<usize> {
     if !egui::DragAndDrop::has_payload_of_type::<DeckDrag>(ctx) {
         return None;
     }
-    let over = ctx.pointer_latest_pos().is_some_and(|p| rect.contains(p));
+    // (`interact_pos`: a finger is gone in the frame that lets go.)
+    let over = ctx
+        .input(|i| i.pointer.interact_pos())
+        .is_some_and(|p| rect.contains(p));
     if !over {
         return None;
     }
