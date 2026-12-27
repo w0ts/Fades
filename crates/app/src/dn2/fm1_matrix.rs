@@ -9,13 +9,19 @@ use std::collections::BTreeMap;
 /// The sources the User routes.
 pub const SOURCES: usize = 16;
 const TRACKS: usize = 3;
+#[cfg(any(target_os = "macos", windows, test))]
 const LANES: usize = 10;
 /// The FM-1's own list of sources: its main, the tracks, the drums, the
 /// drum bus, the drum lanes, the returns.
+#[cfg(any(target_os = "macos", windows, test))]
 pub const MASKS: usize = 19;
+#[cfg(any(target_os = "macos", windows, test))]
 const DRUMS: usize = 4;
+#[cfg(any(target_os = "macos", windows, test))]
 const DRUM_BUS: usize = 5;
+#[cfg(any(target_os = "macos", windows, test))]
 const FIRST_LANE: usize = 6;
+#[cfg(any(target_os = "macos", windows, test))]
 const FIRST_RETURN: usize = FIRST_LANE + LANES;
 
 const NAMES: [&str; SOURCES] = [
@@ -54,6 +60,7 @@ pub fn name(source: usize) -> &'static str {
 
 /// A stem's channels on a box that sends `channels`, a bit each: one, or a
 /// pair.
+#[cfg(any(target_os = "macos", windows, test))]
 fn bits(stem: Stem, channels: u8) -> u8 {
     stem.map_or(0, |s| {
         if channels > 4 {
@@ -84,6 +91,7 @@ impl Matrix {
     /// While all drums go the same way they come as one: the drum bus in
     /// stereo, with its inserts, or on one channel the drum track. Lanes
     /// sent apart come each by itself.
+    #[cfg(any(target_os = "macos", windows, test))]
     pub fn masks(&self, channels: u8) -> [u8; MASKS] {
         let pair = |stem| bits(stem, channels);
         let drums = if channels > 4 { DRUM_BUS } else { DRUMS };

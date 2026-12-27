@@ -156,6 +156,7 @@ pub enum Routing {
     #[default]
     OnBox,
     /// The deck (`fm1_matrix`), while the FM-1 lets it.
+    #[cfg(any(target_os = "macos", windows))]
     InFades,
 }
 
