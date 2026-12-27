@@ -2,9 +2,11 @@ mod clock_cause;
 mod link_follow;
 pub mod midi_clock;
 pub mod midi_clock_in;
+mod record_lead;
 
 pub use clock_cause::ClockCause;
 use clock_cause::Realign;
+use record_lead::RecordLead;
 
 use fades_deck::{Deck, Grid, wrap_phase};
 
@@ -114,6 +116,10 @@ pub struct Sync {
     own_phase: [f64; MAX_DECKS],
     /// A move from outside (Link, a set clock) since the last pass.
     outside_cause: Option<ClockCause>,
+    /// The decks a timecode record drives.
+    by_record: [bool; MAX_DECKS],
+    /// The master deck's tempo, when a record drives it.
+    record_lead: RecordLead,
 }
 
 /// What makes the clock take the master deck's beat again.
@@ -242,6 +248,8 @@ impl Default for Sync {
             beat_only: [false; MAX_DECKS],
             own_phase: [0.0; MAX_DECKS],
             outside_cause: None,
+            by_record: [false; MAX_DECKS],
+            record_lead: RecordLead::default(),
         }
     }
 }
@@ -344,6 +352,14 @@ impl Sync {
         }
     }
 
+    /// Whether a timecode record drives `deck`: as the master, its slowing
+    /// down when the record is stopped is not the clock's.
+    pub fn set_by_record(&mut self, deck: usize, on: bool) {
+        if let Some(by_record) = self.by_record.get_mut(deck) {
+            *by_record = on;
+        }
+    }
+
     pub fn state(&self) -> SyncState {
         self.state
     }
@@ -376,12 +392,13 @@ impl Sync {
                 lead => Candidate::of(&decks[i], lead),
             };
         }
-        let candidates = &candidates[..n];
         self.state.master = if self.state.external {
             None
         } else {
-            self.check_master(candidates, on_air)
+            self.check_master(&candidates[..n], on_air)
         };
+        self.steady_record(&mut candidates[..n], decks, frames as f64 / f64::from(rate));
+        let candidates = &candidates[..n];
         self.state.leading =
             self.state.link && self.state.master.is_some_and(|m| candidates[m].playing);
         // A master let go elsewhere has moved as by a jump.
@@ -435,6 +452,28 @@ impl Sync {
                 self.own_phase[i] = phase;
             }
             self.was_playing[i] = candidates[i].playing;
+        }
+    }
+
+    /// A master deck driven by a record gives the clock its tempo without
+    /// the slide of a record being stopped, and counts as away meanwhile.
+    fn steady_record(&mut self, candidates: &mut [Candidate], decks: &[Deck], dt: f64) {
+        let master = self.state.master.filter(|&m| self.by_record[m]);
+        let Some(m) = master.filter(|&m| candidates[m].playing) else {
+            self.record_lead = RecordLead::default();
+            return;
+        };
+        if self.clock_master != Some(m) {
+            self.record_lead = RecordLead::default();
+        }
+        let tempo = decks[m].state().tempo;
+        let c = &mut candidates[m];
+        self.record_lead = self.record_lead.step(tempo, c.away, dt);
+        c.away |= self.record_lead.braking();
+        if tempo > 0.0 {
+            c.bpm = c
+                .bpm
+                .map(|bpm| bpm * self.record_lead.clock_tempo(tempo) / tempo);
         }
     }
 

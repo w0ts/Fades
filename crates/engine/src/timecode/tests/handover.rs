@@ -99,3 +99,85 @@ fn a_synced_record_started_alone_plays_at_the_platter_s_speed() {
     let now = tempo(&mut rig);
     assert!((now - 1.0).abs() < 0.002, "tempo {now}");
 }
+
+/// Makes deck `d` the master, as the crossfader does with the auto master.
+fn lead(rig: &mut Rig, d: usize) {
+    let command = Command::Sync(SyncCommand::SetMaster(Some(d)));
+    rig.controller.send(command).unwrap();
+}
+
+#[test]
+fn a_record_keeps_its_tempo_when_the_lead_goes_away_and_straight_back() {
+    // A DJ's report (2026-12-26): the crossfader moved over and back gave
+    // the lead to the other deck for a moment, and both decks jumped to the
+    // platter's own speed.
+    for away_s in [0.05, 0.3, 1.0] {
+        let mut rig = following(Mode::Relative);
+        lead(&mut rig, 0);
+        rig.play(3.0, |_| 1.0);
+        lead(&mut rig, 1);
+        rig.play(away_s, |_| 1.0);
+        lead(&mut rig, 0);
+        rig.play(1.0, |_| 1.0);
+        let state = rig.controller.state();
+        assert_eq!(state.sync.master, Some(0));
+        let now = state.decks[0].tempo;
+        assert!((now - FOLLOWED).abs() < 0.002, "{away_s} s: tempo {now}");
+    }
+}
+
+/// Deck 1 synced to deck 0, whose record leads; the clock's tempo.
+fn leading() -> (Rig, f64) {
+    let mut rig = following(Mode::Relative);
+    lead(&mut rig, 0);
+    let sync = Command::Sync(SyncCommand::SetSync(1, true));
+    rig.controller.send(sync).unwrap();
+    rig.play(3.0, |_| 1.0);
+    let clock = rig.controller.state().sync.clock_bpm;
+    (rig, clock)
+}
+
+#[test]
+fn a_leading_record_that_brakes_does_not_slow_the_others_down() {
+    // A DJ's report (2026-12-26): the leading record was stopped, and the
+    // synced deck slowed down with it, then stayed there.
+    for brake_s in [0.3, 1.0, 3.0] {
+        let (mut rig, clock) = leading();
+        let before = rig.controller.state().decks[1].tempo;
+        let mut lowest = f64::MAX;
+        for i in 0..40 {
+            let from = f64::from(i) * brake_s / 40.0;
+            rig.play(brake_s / 40.0, |t| (1.0 - (from + t) / brake_s).max(0.0));
+            lowest = lowest.min(rig.controller.state().decks[1].tempo);
+        }
+        rig.play(1.0, |_| 0.0);
+        let state = rig.controller.state();
+        assert_eq!(state.sync.master, Some(1), "{brake_s} s");
+        assert!(
+            (state.sync.clock_bpm / clock - 1.0).abs() < 0.01,
+            "{brake_s} s: the clock went from {clock} to {}",
+            state.sync.clock_bpm
+        );
+        assert!(
+            lowest > before * 0.94,
+            "{brake_s} s: slowed from {before} to {lowest}"
+        );
+    }
+}
+
+#[test]
+fn the_others_follow_a_leading_record_to_its_new_pitch() {
+    for pitch in [0.98, 0.92, 1.06] {
+        let (mut rig, clock) = leading();
+        rig.play(0.4, |t| 1.0 + (pitch - 1.0) * t / 0.4);
+        rig.play(3.0, |_| pitch);
+        let state = rig.controller.state();
+        assert!(
+            (state.sync.clock_bpm / (clock * pitch) - 1.0).abs() < 0.003,
+            "{pitch}: {clock} to {}",
+            state.sync.clock_bpm
+        );
+        let phase = state.sync.phase[1];
+        assert!(phase.abs() < 0.05, "{pitch}: out of phase by {phase}");
+    }
+}

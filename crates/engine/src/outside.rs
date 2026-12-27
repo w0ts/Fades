@@ -138,6 +138,16 @@ impl Renderer {
         ch < DECKS && self.lane.as_ref().is_some_and(|l| !l.taken(Key::Deck(ch)))
     }
 
+    /// Whether a timecode record moves deck `ch`: its own, or the one of
+    /// the set that plays.
+    pub(crate) fn driven_by_record(&self, ch: usize) -> bool {
+        if self.replays_deck(ch) {
+            self.outside.replayed[ch].is_some()
+        } else {
+            self.timecode[ch].is_some()
+        }
+    }
+
     /// Whether the set's playback gives the sync its outside clock.
     pub(crate) fn replays_clock(&self) -> bool {
         self.lane.as_ref().is_some_and(|l| !l.taken(Key::Clock))

@@ -93,6 +93,7 @@ impl Renderer {
             let replayed = self.replays_deck(ch);
             let mut recorded = None;
             let mut step = None;
+            self.sync.set_by_record(ch, self.driven_by_record(ch));
             if let Some(tc) = self.timecode[ch].as_deref_mut() {
                 tc.read_input(self.input.as_deref(), frames);
                 let deck = &mut self.decks[ch];

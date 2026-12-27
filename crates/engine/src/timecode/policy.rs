@@ -708,10 +708,18 @@ impl Policy {
         // Handled, the band keeps its anchor for when the platter rolls
         // again.
         let Motion::Roll { speed } = motion else {
+            if !deck.leads {
+                self.lead_ratio = 1.0;
+            }
             return motion;
         };
         if !deck.leads {
-            self.lead_ratio = 1.0;
+            // Following for a moment (the crossfader over and back), the
+            // platter's steady speed is not known yet: the ratio it led at
+            // counts until then.
+            if !deck.synced || self.band.anchor().is_some() {
+                self.lead_ratio = 1.0;
+            }
         } else if let Some(ratio) = self.ratio_kept(deck.tempo) {
             self.lead_ratio = ratio;
         }
