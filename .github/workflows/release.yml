@@ -21,8 +21,10 @@ name: release
 # Without the first three the app is signed ad hoc; without the last three it
 # is signed but not notarized.
 #
-# The iOS page (scripts/ios-publish.sh) comes last and holds nothing back. All
-# it needs is on the Mac that builds it, in ~/.config/fades/ota.env.
+# The iOS page (scripts/ios-publish.sh) comes last and holds nothing back. It
+# is signed with IOS_CERTIFICATE_P12 and IOS_CERTIFICATE_PWD (the Apple
+# Development certificate and key, .p12 in base64, and its password); the rest
+# is on the Mac that builds it, in ~/.config/fades/ota.env.
 
 on:
   push:
@@ -463,6 +465,13 @@ jobs:
       - uses: actions/checkout@v5
         with:
           submodules: true
+      # The runner cannot open the login keychain (see keychain.sh).
+      - name: Signing keychain
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.IOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PWD: ${{ secrets.IOS_CERTIFICATE_PWD }}
+        run: packaging/macos/keychain.sh import >> "$GITHUB_ENV"
+
       # This log is public and the page is unlisted: what the scripts say, with
       # the address, the team and the device in it, stays in a file on the Mac.
       - name: Build, sign and publish
@@ -489,3 +498,7 @@ jobs:
             exit 1
           fi
           echo "The iOS page has this release."
+
+      - name: Remove the signing keychain
+        if: always()
+        run: packaging/macos/keychain.sh remove

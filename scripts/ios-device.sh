@@ -105,9 +105,12 @@ cat > "$work/entitlements.plist" <<PLIST
 </plist>
 PLIST
 # The embedded library is signed first, with the same identity; the app's own
-# signature then seals it.
-codesign --force --sign "$(cat "$work/identity")" "$app/Frameworks/libonnxruntime.dylib"
-codesign --force --sign "$(cat "$work/identity")" --entitlements "$work/entitlements.plist" "$app"
+# signature then seals it. CODESIGN_KEYCHAIN names the keychain holding the
+# identity, as for packaging/macos/sign.sh (default: the search list).
+from=()
+[[ -n "${CODESIGN_KEYCHAIN:-}" ]] && from=(--keychain "$CODESIGN_KEYCHAIN")
+codesign --force ${from[@]+"${from[@]}"} --sign "$(cat "$work/identity")" "$app/Frameworks/libonnxruntime.dylib"
+codesign --force ${from[@]+"${from[@]}"} --sign "$(cat "$work/identity")" --entitlements "$work/entitlements.plist" "$app"
 
 if [[ "$launch" == "--build" ]]; then
     echo "built and signed $app for $name"
