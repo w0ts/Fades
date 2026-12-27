@@ -12,6 +12,6 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Fades finds your other devices on the local network to sync your library with them, and the people nearby you share with.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Fades reads the audio inputs while a Live Input deck plays them, a DVS deck follows a timecode record or a recorder records them, and only then.</string>
+	<string>Fades reads the audio inputs while a Live Input deck or a box's deck plays them, a DVS deck follows a timecode record or a recorder records them, and only then.</string>
 </dict>
 </plist>

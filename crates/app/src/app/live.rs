@@ -87,6 +87,7 @@ impl App {
     /// Deck `deck` comes back as the Overbridge deck it was when the app
     /// closed, on the box it played, plugged in or not (it waits for it).
     pub(crate) fn restore_overbridge(&mut self, deck: usize, state: &EngineState) {
+        self.dn2.without[deck] = self.settings.status.overbridge[deck].without;
         self.set_dn2(deck, state, true);
     }
 
@@ -116,6 +117,9 @@ impl App {
         }
         let on = self.dn2.set(deck, true);
         self.outbox.extend(on);
+        if self.dn2.without[deck] {
+            return;
+        }
         let remembered = crate::dn2::remembered::remembered_box(
             saved.as_ref(),
             self.dn2.boxes(),
@@ -154,9 +158,10 @@ impl App {
             let settings = self.overbridge_settings(d);
             let mut tight = false;
             if let Some((id, wishes)) = self.dn2.chosen(d) {
-                let tuning = settings.tuning(id.is_digitone_ii(), wishes);
-                tight = tuning.tight_starts;
+                let tuning = settings.tuning_for(id, wishes);
+                tight = tuning.tight_starts && !id.is_fm1();
                 self.outbox.extend(self.dn2.tune(d, tuning));
+                self.dn2.route(d, settings.matrix);
             }
             let latency =
                 latencies.and_then(|(decks, output)| LatencyParts::of(decks[d], tight, output));

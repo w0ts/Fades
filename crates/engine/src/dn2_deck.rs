@@ -21,6 +21,8 @@ const _: () = assert!(GROUPS == crate::STEMS, "a group per stem");
 /// in the headphones alike: a groovebox is far quieter than a mastered
 /// track (the User, 2026-12-21). 10^(12/20).
 pub const LEVEL_BOOST: f32 = 3.981_071_7;
+/// The pattern volume that leaves the stems at the box's own level.
+const FULL_PATTERN_VOLUME: f32 = 127.0;
 /// The gain boost's default and its limits, dB (the box's settings).
 pub const BOOST_DB: f32 = 12.0;
 pub const BOOST_RANGE: std::ops::RangeInclusive<f32> = 0.0..=24.0;
@@ -75,9 +77,9 @@ impl Default for Tuning {
 
 /// Ring frames a start may come late with these settings (0 = the
 /// stream's own allowance).
-fn reach_frames(tight: bool) -> u32 {
+fn reach_frames(tight: bool, in_rate: f64) -> u32 {
     if tight {
-        (TIGHT_LEAD_MS / 1000.0 * IN_RATE).round() as u32
+        (TIGHT_LEAD_MS / 1000.0 * in_rate).round() as u32
     } else {
         0
     }
@@ -85,7 +87,7 @@ fn reach_frames(tight: bool) -> u32 {
 
 /// The lead tight starts add to the latency, ms (0 without them).
 pub fn lead_ms(tight: bool) -> f64 {
-    f64::from(reach_frames(tight)) / IN_RATE * 1000.0
+    f64::from(reach_frames(tight, IN_RATE)) / IN_RATE * 1000.0
 }
 
 /// How long (s) the box plays on without being told where the music is:
@@ -97,6 +99,11 @@ pub const UNTOLD_LIMIT_S: f64 = 0.5;
 pub struct Dn2Deck {
     source: Box<dyn FrameSource + Send>,
     audio: Engine,
+    /// The box's own rate: its ring's frames per second.
+    in_rate: f64,
+    /// A tight start is heard later by its lead; a box that joins in its
+    /// place instead has none.
+    leads: bool,
     sync: Option<Box<dyn SyncSink + Send>>,
     clock: Clock,
     rate: f64,
@@ -175,6 +182,8 @@ impl Dn2Deck {
             sync,
             clock: Clock::new(first_run),
             rate,
+            in_rate: IN_RATE,
+            leads: true,
             playing: false,
             stems: std::array::from_fn(|_| buffer()),
             insert: buffer(),
@@ -192,6 +201,20 @@ impl Dn2Deck {
             untold: 0.0,
             coasted: None,
         }
+    }
+
+    /// The box runs at `rate`, not the usual one, and its channels are its
+    /// tracks as they are (no pattern volume to take off the stems). Off
+    /// the audio thread, before the deck is handed over.
+    #[must_use]
+    pub fn with_source_rate(mut self, rate: f64) -> Self {
+        self.audio =
+            Engine::with_in_rate(rate, self.rate, self.audio.block(), self.audio.max_block());
+        self.in_rate = rate;
+        self.leads = false;
+        self.audio.set_pattern_volume(FULL_PATTERN_VOLUME);
+        self.apply_fill();
+        self
     }
 
     /// Counts where the deck's sound fell silent and where the box was
@@ -227,7 +250,7 @@ impl Dn2Deck {
         self.apply_fill();
         self.audio.set_routes(tuning.routes, tuning.in_locked);
         if let Some(sync) = &self.sync {
-            sync.set_reach(reach_frames(tuning.tight_starts));
+            sync.set_reach(reach_frames(tuning.tight_starts, self.in_rate));
         }
     }
 
@@ -266,7 +289,11 @@ impl Dn2Deck {
     /// How late the DN2's sound is heard, in output frames: the ring and,
     /// with tight starts, the lead a start may come late by.
     pub fn latency_frames(&self) -> f64 {
-        let lead = f64::from(reach_frames(self.tuning.tight_starts)) * self.rate / IN_RATE;
+        let lead = f64::from(reach_frames(
+            self.leads && self.tuning.tight_starts,
+            self.in_rate,
+        )) * self.rate
+            / self.in_rate;
         self.audio.latency_frames() + lead
     }
 
@@ -433,7 +460,7 @@ impl Dn2Deck {
             bar_beats: BAR_BEATS,
             loop_beats: None,
         };
-        let ratio = IN_RATE / self.rate;
+        let ratio = self.in_rate / self.rate;
         let Some(played) = self.audio.played() else {
             self.coast(&time, frames, ratio);
             return;

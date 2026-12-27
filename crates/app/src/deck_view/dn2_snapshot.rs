@@ -18,7 +18,9 @@ use crate::toolkit::{self, Icon};
 /// The save button: enabled while the box plays and what it runs is known.
 /// Whether it was clicked.
 pub(super) fn save_button(ui: &mut Ui, look: &Look) -> bool {
-    let hint = if look.untried() {
+    let hint = if look.lacks_snapshots() {
+        tr("This box's firmware has no snapshots.")
+    } else if look.untried() {
         tr("Save the box's whole project as a snapshot (not tried on this box yet)")
     } else {
         tr("Save the box's whole project as a snapshot")

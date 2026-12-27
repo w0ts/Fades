@@ -565,10 +565,11 @@ pub enum DeckEvent {
     },
     /// A layout change from the deck's right-click menu.
     Layout(LayoutEdit),
-    /// An Overbridge deck's box picked in its panel.
+    /// An Overbridge deck's box picked in its panel (`None`: it lets go
+    /// of the one it has).
     OverbridgeBox {
         deck: usize,
-        id: fades_dn2::usb::BoxId,
+        id: Option<fades_dn2::usb::BoxId>,
     },
     /// Save the deck's box's project as a snapshot named so.
     OverbridgeSnapshotSave {
@@ -1972,7 +1973,8 @@ impl DeckView {
             } else {
                 self.parts.big_wave
             },
-            // A Digitone II's track groups are its Overbridge deck's stems.
+            // A Digitone II's track groups and an FM-1's channels are
+            // their deck's stems.
             stems: self.show_stems
                 && (self.loaded.as_ref().is_some_and(|l| l.stems.is_some())
                     || self.stems_coming
@@ -2045,9 +2047,13 @@ impl DeckView {
             // of them acts on an input).
             // An Overbridge deck: its header and its panel, with the tempo
             // fader on the right when the deck is large enough for one and
-            // its box follows the clock (a Digitone II, the box with groups).
+            // its box follows the clock (a Digitone II).
             heights::Kind::Standard { .. }
-                if self.dn2.look.as_ref().is_some_and(crate::dn2::Look::groups) =>
+                if self
+                    .dn2
+                    .look
+                    .as_ref()
+                    .is_some_and(crate::dn2::Look::follows) =>
             {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = heights::GAP;

@@ -120,7 +120,7 @@ impl DeckView {
         if play.clicked() {
             out.push(Command::Deck(self.index, DeckCommand::TogglePlay));
         }
-        if look.groups() {
+        if look.follows() {
             self.sync_buttons(ui, sync, false, out);
         }
         let Some(look) = &self.dn2.look else {
@@ -172,8 +172,8 @@ impl DeckView {
 
     /// The box the deck plays, as a small button right after the deck's
     /// title (which names the box), in either header, that lists the boxes
-    /// plugged in that play here, and the deck's own box when it is not
-    /// plugged in.
+    /// plugged in that play here, the deck's own box when it is not
+    /// plugged in, and none.
     pub(super) fn box_picker(&mut self, ui: &mut Ui) {
         use crate::dn2::remembered::{picker_entries, picker_label};
         let Some(look) = &self.dn2.look else {
@@ -204,9 +204,13 @@ impl DeckView {
                 let on = look.chosen.as_ref().is_some_and(|c| c.matches(&entry.id));
                 let label = picker_label(entry, &look.boxes, &look.device_names);
                 if crate::widgets::choice(ui, on, &label).clicked() {
-                    picked = Some(entry.id.clone());
+                    picked = Some(Some(entry.id.clone()));
                     ui.close();
                 }
+            }
+            if crate::widgets::choice(ui, look.chosen.is_none(), tr("None")).clicked() {
+                picked = Some(None);
+                ui.close();
             }
         });
         if let Some(id) = picked {

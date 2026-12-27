@@ -43,6 +43,7 @@ pub use fades_sampler::{
     TriggerType, size_factor as sample_size_factor,
 };
 mod beat_clicks;
+pub mod box_input;
 pub mod callback_ring;
 #[cfg(test)]
 mod channel_balance_tests;

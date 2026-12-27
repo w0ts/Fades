@@ -323,8 +323,8 @@ impl DeckView {
 
     pub fn stem_overlay(&self, stem: usize) -> Option<crate::screen::StemOverlay> {
         let groups;
-        let info: &[fades_formats::stem::StemInfo] = if self.dn2.look.is_some() {
-            groups = crate::dn2::group_stems();
+        let info: &[fades_formats::stem::StemInfo] = if let Some(look) = &self.dn2.look {
+            groups = look.stems();
             &groups
         } else {
             self.loaded.as_ref()?.stems.as_ref()?
@@ -356,12 +356,13 @@ impl DeckView {
     pub(super) fn stem_wave(&self, muted: Color32) -> Option<waveform::StemWave<'_>> {
         let peaks = self.shown_stem_peaks()?;
         let groups;
-        let info: &[fades_formats::stem::StemInfo] = if self.recording().is_some() {
-            groups = crate::dn2::group_stems();
-            &groups
-        } else {
-            self.loaded.as_ref()?.stems.as_deref()?
-        };
+        let info: &[fades_formats::stem::StemInfo] =
+            if let (Some(look), true) = (&self.dn2.look, self.recording().is_some()) {
+                groups = look.stems();
+                &groups
+            } else {
+                self.loaded.as_ref()?.stems.as_deref()?
+            };
         Some(waveform::StemWave {
             peaks,
             order: crate::stems::display_order(),
@@ -386,8 +387,8 @@ impl DeckView {
     /// (`stems_usable`): while the stems are to come (`stems_coming`), the
     /// names they will have, with their controls greyed.
     pub(super) fn stem_info(&self) -> (Vec<fades_formats::stem::StemInfo>, bool) {
-        if self.dn2.look.is_some() {
-            return (crate::dn2::group_stems(), self.stems_usable());
+        if let Some(look) = &self.dn2.look {
+            return (look.stems(), self.stems_usable());
         }
         let info = self.loaded.as_ref().and_then(|l| l.stems.clone());
         (

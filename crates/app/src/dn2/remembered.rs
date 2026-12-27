@@ -54,6 +54,9 @@ pub struct OverbridgeDeck {
     /// The box it plays, or played last.
     #[serde(rename = "box")]
     pub saved: Option<SavedBox>,
+    /// It let go of its box ("None" in its picker): it takes none by
+    /// itself.
+    pub without: bool,
 }
 
 /// The decks' memories as files hold them: a deck that cannot be read is
@@ -211,7 +214,7 @@ mod tests {
     fn a_deck_remembered_as_overbridge_comes_back_as_one_where_boxes_play() {
         let on = OverbridgeDeck {
             on: true,
-            saved: None,
+            ..OverbridgeDeck::default()
         };
         assert!(comes_back(&on, true));
         assert!(!comes_back(&on, false), "never where no box plays");

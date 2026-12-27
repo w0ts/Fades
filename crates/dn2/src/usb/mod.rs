@@ -40,10 +40,11 @@ mod box_stream;
 #[cfg(target_os = "macos")]
 pub use box_stream::{BoxStream, OpenError, Served};
 
+pub mod fm1;
 #[cfg(any(target_os = "macos", windows))]
 mod list;
 #[cfg(any(target_os = "macos", windows))]
-pub use list::boxes_on_usb;
+pub use list::{boxes_on_usb, fm1_on_usb};
 
 /// The USB vendor id of every Overbridge box.
 pub const ELEKTRON_VID: u16 = 0x1935;
@@ -73,6 +74,11 @@ impl BoxId {
     /// The Digitone II, whose four track groups and sync it has.
     pub fn is_digitone_ii(&self) -> bool {
         self.usb_pid == devices::DIGITONE_II.pid
+    }
+
+    /// The FM-1, whose sound is an ordinary audio input.
+    pub fn is_fm1(&self) -> bool {
+        self.usb_pid == fm1::PID && self.name == fm1::NAME
     }
 
     /// Whether `other` can be this box: the same model, and the same serial

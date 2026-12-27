@@ -36,7 +36,7 @@ const AWAKE: Duration = Duration::from_micros(if cfg!(windows) { 1_000 } else { 
 
 /// How long to sleep with the next message due in `wait` (`None`: nothing
 /// queued); no sleep at all just before it.
-fn sleep_for(wait: Option<Duration>) -> Option<Duration> {
+pub(crate) fn sleep_for(wait: Option<Duration>) -> Option<Duration> {
     match wait {
         None => Some(POLL),
         Some(wait) => wait
@@ -182,6 +182,16 @@ pub fn wanted(all: bool, chosen: &[String], present: &[String]) -> Vec<String> {
     } else {
         chosen.to_vec()
     }
+}
+
+/// `ports` without those of the boxes named in `driven`: their decks send
+/// them a clock of their own.
+fn not_driven(ports: &[String], driven: &[String]) -> Vec<String> {
+    ports
+        .iter()
+        .filter(|p| !driven.iter().any(|d| p.contains(d.as_str())))
+        .cloned()
+        .collect()
 }
 
 /// The wanted outputs that are plugged in, in the wanted order.
@@ -482,12 +492,16 @@ impl MidiClock {
         (enabled, all): (bool, bool),
         ports: &[String],
         offsets: Offsets<'_>,
+        driven: &[String],
         out: &mut Vec<Command>,
     ) {
         if !wants_outputs(enabled, all, ports) {
             return;
         }
+        // Even with none left: the listing then lets go of an open one.
+        let ports = &not_driven(ports, driven);
         if let Some(present) = self.scan.poll() {
+            let present = not_driven(&present, driven);
             self.take_listing(all, ports, &present, offsets, out);
         } else if !self.scan.busy() && (self.asked || self.checked.elapsed() >= PORT_CHECK) {
             self.checked = Instant::now();

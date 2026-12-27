@@ -14,9 +14,11 @@ use fades_engine::dn2_deck::{BOOST_DB, BOOST_RANGE};
 
 use super::DeckView;
 use super::dvs_calibration::slider;
+use crate::dn2::Routing;
 use crate::dn2::box_settings::{
     BoxSettings, Latency, LatencyParts, TRANSFER_CHOICE, transfer_label,
 };
+use crate::dn2::fm1_matrix::{self, SOURCES, Stem};
 use crate::i18n::tr;
 use crate::toolkit::popup::{self, Popup, Size};
 use crate::toolkit::{self, Space, Type};
@@ -57,16 +59,20 @@ impl DeckView {
             self.dn2_popup = super::Dn2Popup::Closed;
             return;
         };
-        let groups = look.groups();
+        let follows = look.follows();
         let mut edited = look.settings;
         // Closed by its close box or Esc: every change applies at once.
         let shown = Popup::new(("overbridge panel", self.index), "Box Settings")
             .size(Size::Fit)
             .show(ctx, |ui| {
-                settings_body(ui, &mut edited, groups, look.latency);
-                if groups {
+                settings_body(ui, &mut edited, &look);
+                if follows {
                     ui.add_space(Space::M);
-                    routes_body(ui, &mut edited, look.wishes);
+                    if look.on_input() {
+                        matrix_body(ui, &mut edited, look.routing);
+                    } else {
+                        routes_body(ui, &mut edited, look.wishes);
+                    }
                 }
             });
         self.send_box_settings(edited.clamped());
@@ -94,13 +100,8 @@ pub(crate) fn latency_text(latency: Option<LatencyParts>) -> (String, Option<Str
     (format!("{:.1} ms", l.total_ms()), Some(parts))
 }
 
-fn settings_body(
-    ui: &mut Ui,
-    s: &mut BoxSettings,
-    digitone_ii: bool,
-    latency: Option<LatencyParts>,
-) {
-    let (total, parts) = latency_text(latency);
+fn settings_body(ui: &mut Ui, s: &mut BoxSettings, look: &crate::dn2::Look) {
+    let (total, parts) = latency_text(look.latency);
     popup::field(ui, "Latency", |ui| {
         ui.label(toolkit::ink::rich(total, toolkit::ink::Ink::Text))
     });
@@ -108,7 +109,7 @@ fn settings_body(
         toolkit::text::hint(ui, parts);
     }
     ui.add_space(Space::S);
-    if digitone_ii {
+    if look.follows() {
         popup::field(ui, "Starts", |ui| {
             for latency in Latency::ALL {
                 let on = s.latency() == latency;
@@ -122,7 +123,11 @@ fn settings_body(
         });
         popup::hint(
             ui,
-            "Normal: a start keeps its first beat when it reaches the box a little late, instead of waiting for the next bar; the box is heard 36 ms later.",
+            if look.on_input() {
+                "Normal: a start that reaches the box late joins within its first beat, in its place, instead of waiting for the next bar."
+            } else {
+                "Normal: a start keeps its first beat when it reaches the box a little late, instead of waiting for the next bar; the box is heard 36 ms later."
+            },
         );
         ui.add_space(Space::S);
         popup::field(ui, "Others stop", |ui| {
@@ -153,7 +158,11 @@ fn settings_body(
     );
     ui.add_space(Space::S);
     popup::field(ui, "Gain boost", |ui| {
-        let range = (BOOST_RANGE, BOOST_DB);
+        let usual = look
+            .chosen
+            .as_ref()
+            .map_or(BOOST_DB, |id| BoxSettings::defaults_of(id).boost_db);
+        let range = (BOOST_RANGE, usual);
         slider(ui, &mut s.boost_db, range, SLIDER, &|v| {
             format!("+{v:.1} dB")
         });
@@ -162,7 +171,7 @@ fn settings_body(
         ui,
         "The box's level above its own output, in the deck and the headphones.",
     );
-    if !TRANSFER_CHOICE {
+    if !TRANSFER_CHOICE || look.on_input() {
         return;
     }
     ui.add_space(Space::S);
@@ -230,6 +239,58 @@ fn routes_body(ui: &mut Ui, s: &mut BoxSettings, wishes: bool) {
             "The box runs Wishes: its IN pair is its cue mix, always in the headphones.",
         );
     }
+}
+
+/// The stems an FM-1's source can go to, and none.
+const MATRIX_ROWS: [(Stem, &str); 5] = [
+    (Some(0), "Stem 1"),
+    (Some(1), "Stem 2"),
+    (Some(2), "Stem 3"),
+    (Some(3), "Stem 4"),
+    (None, "Off"),
+];
+
+/// Where each of an FM-1's sources goes: the box mixes them as set here.
+fn matrix_body(ui: &mut Ui, s: &mut BoxSettings, routing: Routing) {
+    toolkit::text::caption(ui, tr("Routes"));
+    if routing == Routing::OnBox {
+        popup::hint(
+            ui,
+            "This FM-1's firmware does not let Fades route its tracks: set them on the FM-1, in SYSTEM > USB AUDIO.",
+        );
+        return;
+    }
+    popup::hint(
+        ui,
+        "Which stem each track (T), drum lane (D) and effect return (A, B, C) plays in. The FM-1 mixes them while this deck plays it; its own setting is back afterwards.",
+    );
+    ui.add_space(Space::S);
+    egui::Grid::new("fm1 routes")
+        .spacing(vec2(Space::XS, Space::XS))
+        .min_col_width(toolkit::dot::CELL)
+        .show(ui, |ui| {
+            ui.label("");
+            for source in 0..SOURCES {
+                toolkit::dot::column_label(ui, fm1_matrix::short_name(source));
+            }
+            ui.end_row();
+            for (stem, label) in MATRIX_ROWS {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        toolkit::ink::rich(tr(label), toolkit::ink::Ink::Dim).size(Type::SMALL),
+                    );
+                    ui.add_space(Space::S);
+                });
+                for source in 0..SOURCES {
+                    let name = format!("{} → {}", fm1_matrix::name(source), tr(label));
+                    let dot = toolkit::Dot::new(s.matrix.stem(source) == stem, &name);
+                    if ui.add(dot).clicked() {
+                        s.matrix = s.matrix.with(source, stem);
+                    }
+                }
+                ui.end_row();
+            }
+        });
 }
 
 /// A pair's name short enough for its column.

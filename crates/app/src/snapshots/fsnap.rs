@@ -38,7 +38,7 @@ pub struct Meta {
     pub usb_pid: u16,
     /// The box's model name.
     pub model: String,
-    /// "wishes" or "stock".
+    /// "wishes" or "stock", an FM-1's "optimist".
     pub firmware: String,
     /// The box's OS version, when it said it ("1.12").
     pub os_version: String,

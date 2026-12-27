@@ -159,7 +159,7 @@ fn with_two_boxes_each_deck_plays_one_and_the_panel_moves_a_box() {
     h.app
         .handle_deck_events(vec![crate::deck_view::DeckEvent::OverbridgeBox {
             deck: 1,
-            id: fades_dn2::usb::BoxId::digitone_ii(),
+            id: Some(fades_dn2::usb::BoxId::digitone_ii()),
         }]);
     h.frame();
     assert_eq!(chosen(&h, 1).as_deref(), Some("Digitone II"));
@@ -843,4 +843,56 @@ fn a_deck_whose_box_is_unplugged_stands_still_and_is_greyed() {
             assert_eq!(said.len(), 1, "{size:?}: the panel says so");
         }
     }
+}
+
+/// An FM-1 as a box deck: its four channels are the deck's stems by their
+/// own names, at the box's own level; it follows the clock, and its routes
+/// go to its session as set.
+#[test]
+fn an_fm1_deck_shows_its_channels_as_stems_at_its_own_level() {
+    use crate::snapshots::rules::DropDeck;
+    use fades_dn2::usb::{BoxId, fm1};
+    let mut h = Harness::new("fm1-deck");
+    h.app.dn2 = Runtime::detached_with_ids(vec![BoxId {
+        usb_pid: fm1::PID,
+        serial: "S9".into(),
+        name: fm1::NAME.into(),
+    }]);
+    let state = h.app.engine_state();
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
+    h.frame();
+    assert_eq!(h.app.dn2.path(0), Some(crate::dn2::Path::Input));
+    let tuning = h.app.dn2.tuning(0).expect("the deck's settings are sent");
+    assert!(tuning.groups && tuning.boost_db.abs() < f32::EPSILON);
+    let deck = &h.app.decks[0];
+    let look = deck.dn2.look.clone().expect("a box deck");
+    assert_eq!(look.title(), "FM-1");
+    assert!(look.follows());
+    // Its snapshots are there once its firmware says so.
+    h.app.dn2.links[0] = crate::dn2::Link::Playing;
+    h.frame();
+    let playing = h.app.decks[0].dn2.look.clone().unwrap();
+    assert!(!playing.can_save() && playing.lacks_snapshots());
+    assert_eq!(playing.drop_deck(), DropDeck::NoSnapshots);
+    h.app
+        .dn2
+        .set_facts(0, Some(crate::snapshots::Facts::default()));
+    h.frame();
+    let playing = h.app.decks[0].dn2.look.clone().unwrap();
+    assert!(playing.can_save() && !playing.lacks_snapshots());
+    assert!(matches!(playing.drop_deck(), DropDeck::Box(b) if b.device_type == "FM-1"));
+    let deck = &h.app.decks[0];
+    let drums = deck.stem_overlay(3).expect("a fourth stem");
+    assert_eq!(drums.name, "Drums");
+    h.ui_frame();
+    assert!(h.app.decks[0].lanes_ready() || h.app.decks[0].stems_usable());
+    let usual = crate::dn2::fm1_matrix::Matrix::default();
+    assert_eq!(h.app.dn2.matrix(0), Some(usual));
+    let settings = crate::dn2::box_settings::BoxSettings {
+        matrix: usual.with(3, Some(0)),
+        ..look.settings
+    };
+    h.app.set_overbridge_settings(0, settings);
+    h.frame();
+    assert_eq!(h.app.dn2.matrix(0), Some(settings.matrix));
 }

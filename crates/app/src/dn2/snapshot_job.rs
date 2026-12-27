@@ -57,7 +57,12 @@ pub fn new_meta(name: &str, id: &BoxId, facts: &Facts, saved_at: u64) -> Meta {
         device_type: rules::device_type(id),
         usb_pid: id.usb_pid,
         model: id.name.clone(),
-        firmware: if facts.wishes { "wishes" } else { "stock" }.to_string(),
+        firmware: match (id.is_fm1(), facts.wishes) {
+            (true, _) => "optimist",
+            (_, true) => "wishes",
+            _ => "stock",
+        }
+        .to_string(),
         os_version: build.os,
         wishes_version: build.version,
         build_label: build.label,

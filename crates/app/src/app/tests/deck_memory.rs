@@ -63,7 +63,7 @@ fn set_up(name: &str) -> Harness {
     h.app
         .handle_deck_events(vec![crate::deck_view::DeckEvent::OverbridgeBox {
             deck: 1,
-            id: syntakt(),
+            id: Some(syntakt()),
         }]);
     let state = h.app.engine_state();
     h.app.set_deck_type(0, DeckType::Timecode, &state);
@@ -164,6 +164,41 @@ fn the_picker_lists_the_boxes_plugged_in_and_turning_overbridge_again_takes_the_
     h.app.set_deck_type(1, DeckType::Overbridge, &state);
     h.frame();
     assert_eq!(chosen(&h, 1), Some(syntakt()), "not the first free one");
+}
+
+/// "None" in the picker: the box is free, the deck takes none by itself,
+/// after a restart either, until one is picked or it turns Overbridge again.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_deck_told_to_have_no_box_takes_none_by_itself() {
+    let pick = |h: &mut Harness, id: Option<BoxId>| {
+        let picked = crate::deck_view::DeckEvent::OverbridgeBox { deck: 1, id };
+        h.app.handle_deck_events(vec![picked]);
+        h.frame();
+    };
+    let boxes = || vec![dn2("000000000001"), syntakt()];
+    let mut h = set_up("deck-memory-none");
+    pick(&mut h, None);
+    assert_eq!(chosen(&h, 1), None);
+    assert_eq!(h.app.deck_type(1), DeckType::Overbridge, "still one");
+    let look = h.app.decks[1].dn2.look.clone().unwrap();
+    assert_eq!(look.text(), "", "it waits for nothing");
+    assert_eq!(look.boxes.len(), 2, "both can be picked");
+
+    let mut again = restarted(&mut h, "deck-memory-none-again", boxes());
+    assert_eq!(again.app.deck_type(1), DeckType::Overbridge);
+    assert_eq!(chosen(&again, 1), None, "after a restart too");
+    pick(&mut again, Some(syntakt()));
+    assert_eq!(chosen(&again, 1), Some(syntakt()));
+    let again = restarted(&mut again, "deck-memory-none-picked", boxes());
+    assert_eq!(chosen(&again, 1), Some(syntakt()), "picked: it stays");
+
+    for kind in [DeckType::Track, DeckType::Overbridge] {
+        let state = h.app.engine_state();
+        h.app.set_deck_type(1, kind, &state);
+        h.frame();
+    }
+    assert_eq!(chosen(&h, 1), Some(syntakt()), "turned Overbridge again");
 }
 
 #[test]

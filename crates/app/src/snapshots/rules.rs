@@ -78,6 +78,8 @@ pub enum Refusal {
     NoBox,
     /// The box is still being asked what it runs.
     NotKnownYet,
+    /// The box's firmware has no snapshots.
+    NoSnapshots,
     /// The snapshot is of another device type.
     OtherType { snapshot: String, deck: String },
     /// The snapshot was saved on Wishes and the box runs stock firmware.
@@ -93,6 +95,9 @@ impl Refusal {
             Self::NotKnownYet => {
                 crate::i18n::tr("The box is still being asked what it runs: try again in a moment.")
                     .to_string()
+            }
+            Self::NoSnapshots => {
+                crate::i18n::tr("This box's firmware has no snapshots.").to_string()
             }
             Self::OtherType { snapshot, deck } => format!(
                 "{} ({snapshot} → {deck})",
@@ -115,6 +120,7 @@ impl Refusal {
             Self::NotOverbridge => tr("Not an Overbridge deck").to_string(),
             Self::NoBox => tr("The box is not connected").to_string(),
             Self::NotKnownYet => tr("The box is still being asked what it runs").to_string(),
+            Self::NoSnapshots => tr("This box's firmware has no snapshots").to_string(),
             Self::OtherType { snapshot, deck } => {
                 tr("Made on a {snapshot}: this deck plays a {deck}")
                     .replace("{snapshot}", snapshot)
@@ -134,6 +140,8 @@ pub enum DropDeck {
     NoBox,
     /// Its box is plugged in and still being asked what it runs.
     Asking,
+    /// Its box's firmware has no snapshots.
+    NoSnapshots,
     /// Its box, known.
     Box(DeckBox),
 }
@@ -146,6 +154,7 @@ pub fn drop_onto(device_type: &str, meta: &Meta, deck: &DropDeck) -> Result<(), 
         DropDeck::NotOverbridge => Err(Refusal::NotOverbridge),
         DropDeck::NoBox => Err(Refusal::NoBox),
         DropDeck::Asking => Err(Refusal::NotKnownYet),
+        DropDeck::NoSnapshots => Err(Refusal::NoSnapshots),
         DropDeck::Box(b) if fits(device_type, meta, b) => Ok(()),
         DropDeck::Box(b) if model_of(device_type) != b.device_type => Err(Refusal::OtherType {
             snapshot: model_of(device_type).to_string(),

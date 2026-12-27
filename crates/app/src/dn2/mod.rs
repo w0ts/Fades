@@ -6,6 +6,10 @@
 //! on the next bar, pause stops it), or leads it as the master deck
 //! (`master`); when it runs Wishes, its cue mix plays in the headphones.
 //!
+//! An FM-1 comes in as an audio input: it has stems too, mixed by itself as
+//! the deck's routes say (`fm1_matrix`), and follows the master clock through
+//! its MIDI port (`fm1_line`).
+//!
 //! The `Watch` lists the boxes on USB; a `Session` per deck (a thread)
 //! keeps a Wishes box in its Overbridge mode, opens the deck's box and
 //! builds the engine's deck. A Digitone II's sound comes through the Wishes
@@ -28,6 +32,17 @@ pub mod editor;
 pub mod editor_rules;
 #[cfg(any(target_os = "macos", windows))]
 pub mod firmware;
+#[cfg(any(target_os = "macos", windows))]
+mod fm1_files;
+#[cfg(any(target_os = "macos", windows))]
+mod fm1_line;
+pub mod fm1_matrix;
+#[cfg(any(target_os = "macos", windows, test))]
+mod fm1_setup;
+#[cfg(any(target_os = "macos", windows))]
+mod fm1_snapshot;
+#[cfg(any(target_os = "macos", windows, test))]
+mod fm1_ticks;
 #[cfg(all(test, target_os = "macos"))]
 mod follow_bench_tests;
 pub mod line;
@@ -134,20 +149,34 @@ pub enum Link {
     Trouble(String),
 }
 
+/// Who says which stem an FM-1's sources go to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Routing {
+    /// The FM-1's own setting.
+    #[default]
+    OnBox,
+    /// The deck (`fm1_matrix`), while the FM-1 lets it.
+    InFades,
+}
+
 /// How a deck's box's sound reaches Fades.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Path {
     /// Through the Wishes daemon Fades runs on a thread of its own, as the
     /// Wishes app and plugin do: a Digitone II.
     Dn2d,
-    /// Fades' own USB stream: every other box.
+    /// Fades' own USB stream: every other Overbridge box.
     Usb,
+    /// An ordinary audio input of the computer: an FM-1.
+    Input,
 }
 
 /// The path of the box `id`'s sound.
 pub fn path_for(id: &BoxId) -> Path {
     if id.is_digitone_ii() {
         Path::Dn2d
+    } else if id.is_fm1() {
+        Path::Input
     } else {
         Path::Usb
     }
@@ -160,9 +189,9 @@ pub const OWN_USB: bool = cfg!(target_os = "macos");
 
 #[cfg(any(target_os = "macos", windows, test))]
 /// Whether a deck may play the box `id` on a system with (`own_usb`) or
-/// without Fades' own USB stream: there only a box on dn2d's path.
+/// without Fades' own USB stream: there any box but those on that path.
 pub fn plays_here(id: &BoxId, own_usb: bool) -> bool {
-    own_usb || path_for(id) == Path::Dn2d
+    own_usb || path_for(id) != Path::Usb
 }
 
 #[cfg(any(target_os = "macos", windows, test))]
@@ -198,6 +227,8 @@ pub struct Look {
     pub device_names: remembered::Names,
     /// The box runs Wishes: its input pair is its cue mix.
     pub wishes: bool,
+    /// Where an FM-1's sources are routed.
+    pub routing: Routing,
     /// The box's settings (the app's, `App::poll_dn2`).
     pub settings: box_settings::BoxSettings,
     /// What the box's sound waits for before it is heard, while the
@@ -249,8 +280,8 @@ pub fn deck_title(
 }
 
 impl Look {
-    /// Whether a snapshot can be saved now: the box plays, what it runs is
-    /// known, no snapshot work runs.
+    /// Whether a snapshot can be saved now: the box plays and has them,
+    /// what it runs is known, no snapshot work runs.
     pub fn can_save(&self) -> bool {
         self.link == Link::Playing && self.device_type.is_some() && !self.snapshot.busy()
     }
@@ -275,16 +306,45 @@ impl Look {
             .is_some_and(|c| self.boxes.iter().any(|b| c.matches(b)));
         match &self.deck_box {
             _ if !plugged => DropDeck::NoBox,
+            None if self.lacks_snapshots() => DropDeck::NoSnapshots,
             None => DropDeck::Asking,
             Some(b) => DropDeck::Box(b.clone()),
         }
     }
 
-    /// Whether the deck has the box's four track groups as stems: only a
-    /// Digitone II (the layout they are made for); another box plays its
-    /// main alone.
+    /// Whether the deck has the box's tracks as its four stems: a Digitone
+    /// II (its track groups) and an FM-1 (its channels); another box plays
+    /// its main alone.
     pub fn groups(&self) -> bool {
-        self.chosen.as_ref().is_some_and(BoxId::is_digitone_ii)
+        self.chosen.as_ref().is_some_and(has_stems)
+    }
+
+    /// Whether the box follows the master clock, with its starts and its
+    /// routes in the settings: a Digitone II and an FM-1.
+    pub fn follows(&self) -> bool {
+        self.groups()
+    }
+
+    /// Whether the box plays through an audio input: it has no USB transfer
+    /// size to pick.
+    pub fn on_input(&self) -> bool {
+        self.chosen
+            .as_ref()
+            .is_some_and(|c| path_for(c) == Path::Input)
+    }
+
+    /// The box plays, and its firmware (an FM-1's) has no snapshots.
+    pub fn lacks_snapshots(&self) -> bool {
+        self.on_input() && self.link == Link::Playing && self.deck_box.is_none()
+    }
+
+    /// The names and colours of the deck's stems.
+    pub fn stems(&self) -> Vec<fades_formats::stem::StemInfo> {
+        if self.on_input() {
+            named_stems(INPUT_STEMS)
+        } else {
+            named_stems(GROUP_STEMS)
+        }
     }
 
     /// The deck's title (`deck_title`).
@@ -326,10 +386,20 @@ impl Look {
     }
 }
 
-/// The deck's stems: the DN2's four track groups, in the colours of the
-/// separated stems.
-pub fn group_stems() -> Vec<fades_formats::stem::StemInfo> {
-    let names = ["Tracks 1-4", "Tracks 5-8", "Tracks 9-12", "Tracks 13-16"];
+/// Whether the box `id`'s tracks are the deck's four stems.
+pub fn has_stems(id: &BoxId) -> bool {
+    id.is_digitone_ii() || id.is_fm1()
+}
+
+/// A Digitone II's four track groups.
+const GROUP_STEMS: [&str; fades_engine::STEMS] =
+    ["Tracks 1-4", "Tracks 5-8", "Tracks 9-12", "Tracks 13-16"];
+/// An FM-1's channels as it sends them unless its owner routed them
+/// otherwise on it.
+const INPUT_STEMS: [&str; fades_engine::STEMS] = ["Track 1", "Track 2", "Track 3", "Drums"];
+
+/// The deck's stems by these names, in the colours of the separated stems.
+fn named_stems(names: [&str; fades_engine::STEMS]) -> Vec<fades_formats::stem::StemInfo> {
     fades_encode::generated_stems()
         .into_iter()
         .zip(names)
@@ -353,6 +423,8 @@ pub struct Runtime {
     chosen: [Option<BoxId>; DECKS],
     /// The box each deck played last, kept after it turns another type.
     last: [Option<BoxId>; DECKS],
+    /// Which decks were told to have no box (`pick`).
+    pub without: [bool; DECKS],
     /// Which decks are DN2 decks.
     pub decks: [bool; DECKS],
     /// Whether each DN2 deck's sequencer runs.
@@ -362,6 +434,8 @@ pub struct Runtime {
     names: [String; DECKS],
     /// Each deck's box runs Wishes (its session found out).
     wishes: [bool; DECKS],
+    /// Where the decks' FM-1s are routed.
+    routing: [Routing; DECKS],
     /// What each deck's box runs, once known (for its snapshots).
     facts: [Option<crate::snapshots::Facts>; DECKS],
     /// Each deck's snapshot work.
@@ -386,6 +460,8 @@ pub struct Runtime {
     /// The USB transfer size (blocks) and safety buffer (ms) each deck's
     /// session was asked for; a new session opens its box once it has them.
     transfers: [Option<(usize, f32)>; DECKS],
+    /// The routes each deck's FM-1 was last sent.
+    matrices: [Option<fm1_matrix::Matrix>; DECKS],
     #[cfg(any(target_os = "macos", windows))]
     watch: Option<port::Watch>,
     #[cfg(any(target_os = "macos", windows))]
@@ -524,6 +600,7 @@ impl Runtime {
             listed: self.listed,
             device_names: self.device_names.clone(),
             wishes: self.wishes[d],
+            routing: self.routing[d],
             settings: box_settings::BoxSettings::default(),
             latency: None,
             device_type: self.device_type(d),
@@ -697,6 +774,17 @@ impl Runtime {
                     self.work[d] = Work::Trouble(tr("Snapshots need macOS for now.").to_string());
                     return;
                 }
+                Path::Input => {
+                    // Its session does it: it has the box's one MIDI port.
+                    match &mut self.sessions[d] {
+                        Some(session) => session.snapshot(ask),
+                        None => {
+                            self.work[d] =
+                                Work::Trouble(tr("The snapshot work stopped.").to_string());
+                        }
+                    }
+                    return;
+                }
             };
             self.jobs[d] = Some(snapshot_job::Job::start(id, ask, via));
         }
@@ -773,6 +861,39 @@ impl Runtime {
         Some(Command::Dn2Tune(d, tuning))
     }
 
+    /// Deck `d`'s routes, for its FM-1: they go to its session when they
+    /// changed.
+    pub fn route(&mut self, d: usize, matrix: fm1_matrix::Matrix) {
+        let fm1 = self
+            .chosen
+            .get(d)
+            .is_some_and(|c| c.as_ref().is_some_and(BoxId::is_fm1));
+        if !fm1 || self.matrices[d] == Some(matrix) {
+            return;
+        }
+        self.matrices[d] = Some(matrix);
+        #[cfg(any(target_os = "macos", windows))]
+        if let Some(session) = &mut self.sessions[d] {
+            session.set_matrix(matrix);
+        }
+    }
+
+    /// The routes deck `d`'s FM-1 was last sent.
+    #[cfg(test)]
+    pub fn matrix(&self, d: usize) -> Option<fm1_matrix::Matrix> {
+        self.matrices.get(d).copied().flatten()
+    }
+
+    /// The boxes whose decks send them the clock through their own MIDI
+    /// ports, by the name in their ports'.
+    pub fn driven_ports(&self) -> Vec<String> {
+        (0..DECKS)
+            .filter(|d| self.decks[*d])
+            .filter_map(|d| self.chosen[d].as_ref().filter(|c| c.is_fm1()))
+            .filter_map(|c| self.device_name(c).map(str::to_owned))
+            .collect()
+    }
+
     /// Once per frame: what the watch saw, what the sessions built. The
     /// commands for the engine are returned. `output`: the sound card's
     /// rate and usual block.
@@ -801,10 +922,12 @@ impl Runtime {
                 .iter()
                 .find(|b| !(0..DECKS).any(|o| o != d && self.taken(o, b)))
                 .or_else(|| self.boxes.first())
+                .filter(|_| !self.without[d])
                 .cloned();
             out.extend(self.choose(d, free));
         } else {
             self.chosen[d] = None;
+            self.without[d] = false;
             self.reset(d);
             out.push(Command::Dn2(d, None));
         }
@@ -839,6 +962,18 @@ impl Runtime {
             if had {
                 out.push(Command::Dn2(d, None));
             }
+        }
+        out
+    }
+
+    /// The box picked for deck `d`; with `None` it lets go of the one it has
+    /// and takes none until one is picked: the box is free for another
+    /// program. The commands for the engine are returned.
+    pub fn pick(&mut self, d: usize, id: Option<BoxId>) -> Vec<Command> {
+        let none = id.is_none();
+        let out = self.choose(d, id);
+        if d < DECKS {
+            self.without[d] = none && self.decks[d];
         }
         out
     }
@@ -910,6 +1045,7 @@ impl Runtime {
         self.links[d] = Link::Off;
         self.names[d].clear();
         self.wishes[d] = false;
+        self.routing[d] = Routing::OnBox;
         self.facts[d] = None;
         self.work[d] = Work::Idle;
         self.loaded[d] = None;
@@ -919,6 +1055,7 @@ impl Runtime {
         }
         self.tunings[d] = None;
         self.transfers[d] = None;
+        self.matrices[d] = None;
         #[cfg(any(target_os = "macos", windows))]
         self.start_session(d, self.decks[d]);
     }
@@ -926,11 +1063,11 @@ impl Runtime {
 
 #[cfg(any(target_os = "macos", windows))]
 impl Runtime {
-    /// Starts deck `d`'s session (`on`) or ends it; a new one asks at once
-    /// for a deck for the output already known.
+    /// Starts deck `d`'s session (`on`, with a box) or ends it; a new one
+    /// asks at once for a deck for the output already known.
     fn start_session(&mut self, d: usize, on: bool) {
         self.sessions[d] = None;
-        if !on || self.detached {
+        if !on || self.detached || self.chosen[d].is_none() {
             return;
         }
         let mut session = session::Session::start(self.chosen[d].clone());
@@ -993,6 +1130,7 @@ impl Runtime {
             session::Event::Name(name) => self.names[d] = name,
             session::Event::DeviceName(told) => self.take_device_name(d, &told),
             session::Event::Wishes(on) => self.wishes[d] = on,
+            session::Event::Routed(routing) => self.routing[d] = routing,
             session::Event::Facts(facts) => self.facts[d] = facts,
             session::Event::Deck(deck) => {
                 out.push(Command::Dn2(d, Some(deck)));
@@ -1002,7 +1140,11 @@ impl Runtime {
                 }
                 self.links[d] = Link::Playing;
             }
-            session::Event::NoDeck => out.push(Command::Dn2(d, None)),
+            session::Event::Told(told) => self.take_told(d, told),
+            session::Event::NoDeck => {
+                self.routing[d] = Routing::OnBox;
+                out.push(Command::Dn2(d, None));
+            }
         }
     }
 
@@ -1127,6 +1269,23 @@ mod tests {
         assert!(look(Some(BoxId::digitone_ii())).groups());
         assert!(!look(Some(id(0x0b2c, "D1", "Digitakt"))).groups());
         assert!(!look(None).groups(), "not before the box is known");
+    }
+
+    fn fm1() -> BoxId {
+        id(fades_dn2::usb::fm1::PID, "S9", fades_dn2::usb::fm1::NAME)
+    }
+
+    #[test]
+    fn an_fm1_has_stems_follows_the_clock_and_waits_for_its_firmware_s_snapshots() {
+        let look = Look {
+            chosen: Some(fm1()),
+            link: Link::Playing,
+            ..Look::default()
+        };
+        assert!(look.groups() && look.on_input());
+        assert!(look.follows() && !look.can_save() && look.lacks_snapshots());
+        let names: Vec<String> = look.stems().into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["Track 1", "Track 2", "Track 3", "Drums"]);
     }
 
     #[test]
@@ -1275,6 +1434,7 @@ mod tests {
         assert_eq!(path_for(&id(0x0b34, "A1", "Digitone II")), Path::Dn2d);
         assert_eq!(path_for(&id(0x0b4a, "S1", "Syntakt")), Path::Usb);
         assert_eq!(path_for(&id(0x0b2c, "D1", "Digitakt")), Path::Usb);
+        assert_eq!(path_for(&fm1()), Path::Input);
     }
 
     #[test]
@@ -1286,6 +1446,7 @@ mod tests {
         assert!(!plays_here(&syntakt, false), "no own USB stream there");
         assert!(plays_here(&dn2, false), "through dn2d");
         assert!(plays_here(&BoxId::digitone_ii(), false));
+        assert!(plays_here(&fm1(), false), "an audio input on any system");
     }
 
     #[test]

@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use super::fm1_matrix::Matrix;
 use fades_dn2::audio::{SAFETY_MS, SAFETY_RANGE};
 use fades_dn2::route::{self, PAIRS, Route, Routes};
 use fades_dn2::usb::{BoxId, transfer};
@@ -113,6 +114,8 @@ pub struct BoxSettings {
     /// becomes the tempo master when no other deck can lead; off, it stops
     /// with the master deck (a Digitone II).
     pub keep_playing: bool,
+    /// Where an FM-1's sources go; another box has `routes`.
+    pub matrix: Matrix,
 }
 
 impl Default for BoxSettings {
@@ -124,6 +127,7 @@ impl Default for BoxSettings {
             routes: route::default_routes(),
             boost_db: BOOST_DB,
             keep_playing: false,
+            matrix: Matrix::default(),
         }
     }
 }
@@ -197,6 +201,30 @@ impl BoxSettings {
         }
     }
 
+    /// `tuning` for the box `id`: an FM-1 has stems and follows the clock as
+    /// well; it mixes its routes itself (`matrix`).
+    pub fn tuning_for(&self, id: &BoxId, wishes: bool) -> Tuning {
+        let tuning = self.tuning(id.is_digitone_ii(), wishes);
+        if !id.is_fm1() {
+            return tuning;
+        }
+        Tuning {
+            groups: true,
+            tight_starts: self.tight_starts,
+            others_stop: OthersStop::of(self.keep_playing),
+            ..tuning
+        }
+    }
+
+    /// A box's settings before its owner changed any: an FM-1 is as loud as
+    /// a track by itself (peaks near full scale), so nothing is added.
+    pub fn defaults_of(id: &BoxId) -> Self {
+        Self {
+            boost_db: if id.is_fm1() { 0.0 } else { BOOST_DB },
+            ..Self::default()
+        }
+    }
+
     /// A box's settings, read field by field.
     fn read(value: &serde_json::Value) -> Self {
         let d = Self::default();
@@ -237,6 +265,7 @@ impl BoxSettings {
             routes,
             boost_db: number("boost_db", d.boost_db),
             keep_playing: flag("keep_playing", d.keep_playing),
+            matrix: Matrix::read(value.get("matrix")),
         }
         .clamped()
     }
@@ -254,6 +283,7 @@ impl Serialize for BoxSettings {
             "routes": routes,
             "boost_db": self.boost_db,
             "keep_playing": self.keep_playing,
+            "matrix": self.matrix.saved(),
         })
         .serialize(serializer)
     }
@@ -283,7 +313,7 @@ pub fn of(saved: &BTreeMap<String, BoxSettings>, id: &BoxId) -> BoxSettings {
         .get(&key(id))
         .or_else(|| saved.get(&id.name))
         .copied()
-        .unwrap_or_default()
+        .unwrap_or_else(|| BoxSettings::defaults_of(id))
 }
 
 #[cfg(test)]
@@ -323,6 +353,22 @@ mod tests {
             OthersStop::Stop,
             "it follows no clock"
         );
+    }
+
+    #[test]
+    fn an_fm1_plays_at_its_own_level_with_its_tracks_as_stems() {
+        let fm1 = BoxId {
+            usb_pid: fades_dn2::usb::fm1::PID,
+            serial: "S9".into(),
+            name: fades_dn2::usb::fm1::NAME.into(),
+        };
+        let settings = of(&BTreeMap::new(), &fm1);
+        assert!(settings.boost_db.abs() < f32::EPSILON);
+        let tuning = settings.tuning_for(&fm1, false);
+        assert!(tuning.groups && !tuning.tight_starts && !tuning.in_locked);
+        assert_eq!(tuning.routes, route::default_routes());
+        let other = of(&BTreeMap::new(), &dn2("A1"));
+        assert!((other.boost_db - BOOST_DB).abs() < f32::EPSILON);
     }
 
     fn dn2(serial: &str) -> BoxId {
@@ -412,6 +458,7 @@ mod tests {
             routes,
             boost_db: BOOST_DB,
             keep_playing: true,
+            matrix: Matrix::default().with(0, None),
         };
         let text = serde_json::to_string(&s).unwrap();
         assert!(text.contains("\"transfer_blocks\":12"), "{text}");
@@ -485,6 +532,7 @@ mod tests {
             routes,
             boost_db: BOOST_DB,
             keep_playing: true,
+            matrix: Matrix::default(),
         };
         let wishes = s.tuning(true, true);
         assert_eq!(wishes.routes[route::IN], Route::Headphones);

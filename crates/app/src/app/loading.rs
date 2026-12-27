@@ -442,7 +442,7 @@ impl App {
                 DeckEvent::DroppedAnalyzed(deck) => self.keep_dropped(deck),
                 DeckEvent::ShowInBrowser(track) => self.browser.jump_to_track(track),
                 DeckEvent::OverbridgeBox { deck, id } => {
-                    let commands = self.dn2.choose(deck, Some(id));
+                    let commands = self.dn2.pick(deck, id);
                     self.outbox.extend(commands);
                 }
                 DeckEvent::OverbridgeSnapshotSave { deck, name } => {
@@ -642,6 +642,7 @@ impl App {
             ),
             &self.settings.midi_clock_outputs,
             crate::midi_clock::Offsets::of(&self.settings),
+            &self.dn2.driven_ports(),
             &mut self.outbox,
         );
         // The four decks as the app counts them playing: a timecode deck

@@ -172,7 +172,7 @@ fn another_box_on_the_deck_drops_the_editor() {
         .expect("the Syntakt is listed");
     h.app.handle_deck_events(vec![DeckEvent::OverbridgeBox {
         deck: 0,
-        id: syntakt,
+        id: Some(syntakt),
     }]);
     h.frame();
     assert!(!h.app.dn2_editor.is_open());

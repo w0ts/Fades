@@ -226,6 +226,7 @@ impl App {
                 // A deck that is no longer an Overbridge deck keeps the
                 // box it played, for when it turns one again.
                 saved: self.remembered_box(d),
+                without: self.dn2.without[d],
             }),
         }
     }

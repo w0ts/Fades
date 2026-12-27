@@ -142,6 +142,8 @@ fn away_limit() -> f64 {
 
 #[derive(Debug)]
 pub struct Engine {
+    /// The box's own rate (`IN_RATE` but for a box that says another).
+    in_rate: f64,
     out_rate: f64,
     /// The largest block the output asked for: what the target is sized
     /// for (it starts at the output's usual block).
@@ -223,11 +225,16 @@ impl Fill {
 /// The fill target (input frames) for an output's block size and rate,
 /// with `fill`'s allowance for late transfers and its transfer size.
 pub fn target_frames(block: usize, out_rate: f64, fill: Fill) -> f64 {
+    target_frames_at(IN_RATE, block, out_rate, fill)
+}
+
+/// `target_frames` for a box that runs at `in_rate`.
+fn target_frames_at(in_rate: f64, block: usize, out_rate: f64, fill: Fill) -> f64 {
     let safety = fill
         .safety_ms
         .clamp(*SAFETY_RANGE.start(), *SAFETY_RANGE.end());
-    let jitter = (f64::from(safety) / 1000.0 * IN_RATE).round() as u32;
-    ring_target(fill.burst_frames(), block as u32, IN_RATE, out_rate, jitter)
+    let jitter = (f64::from(safety) / 1000.0 * in_rate).round() as u32;
+    ring_target(fill.burst_frames(), block as u32, in_rate, out_rate, jitter)
 }
 
 /// How late the DN2's sound is heard, in output frames: the fill target
@@ -252,13 +259,19 @@ impl Engine {
     /// block, which sizes the fill target (the latency); `max_block`: the
     /// most one `render` is asked for.
     pub fn new(out_rate: f64, block: usize, max_block: usize) -> Self {
+        Self::with_in_rate(IN_RATE, out_rate, block, max_block)
+    }
+
+    /// `new` for a box that runs at `in_rate`.
+    pub fn with_in_rate(in_rate: f64, out_rate: f64, block: usize, max_block: usize) -> Self {
         let max_block = max_block.max(block).max(1);
         let block = block.clamp(1, max_block);
         // The most input one block can need: the steered ratio is at most
         // 0.5 % above nominal.
-        let stage_cap = (max_block as f64 * IN_RATE / out_rate * 1.01).ceil() as usize + 16;
-        let target = target_frames(block, out_rate, Fill::default());
+        let stage_cap = (max_block as f64 * in_rate / out_rate * 1.01).ceil() as usize + 16;
+        let target = target_frames_at(in_rate, block, out_rate, Fill::default());
         Self {
+            in_rate,
             out_rate,
             block,
             max_block,
@@ -270,7 +283,7 @@ impl Engine {
             safety_ms: SAFETY_MS,
             blocks: transfer::DEFAULT_BLOCKS,
             burst: None,
-            ctl: FillController::new(IN_RATE, out_rate, target),
+            ctl: FillController::new(in_rate, out_rate, target),
             rs: std::array::from_fn(|_| Resampler::new()),
             staging: vec![0.0; stage_cap * CHANNELS],
             staged: 0,
@@ -313,7 +326,7 @@ impl Engine {
     /// target (grown if the output asked for more at once) plus the
     /// resampler's look-ahead.
     pub fn latency_frames(&self) -> f64 {
-        (self.target + RESAMPLER_DELAY_FRAMES) * self.out_rate / IN_RATE
+        (self.target + RESAMPLER_DELAY_FRAMES) * self.out_rate / self.in_rate
     }
 
     /// Whether the latency changed since the last call (the target grew
@@ -326,7 +339,8 @@ impl Engine {
     /// more than half the ring.
     fn sized_target(&self) -> f64 {
         let half = (CAPACITY as u64 - MARGIN) as f64 / 2.0;
-        (target_frames(self.block, self.out_rate, self.fill()) + self.extra).min(half)
+        (target_frames_at(self.in_rate, self.block, self.out_rate, self.fill()) + self.extra)
+            .min(half)
     }
 
     /// The output asked for `n` frames at once, more than the target was
@@ -383,7 +397,7 @@ impl Engine {
         self.run_blocks = 0;
         self.run_used = 0.0;
         self.staged = 0;
-        self.ctl = FillController::new(IN_RATE, self.out_rate, self.target);
+        self.ctl = FillController::new(self.in_rate, self.out_rate, self.target);
         for r in &mut self.rs {
             r.reset();
         }
@@ -452,7 +466,7 @@ impl Engine {
                     self.restart();
                     return None;
                 }
-                let block_in = self.block as f64 * IN_RATE / self.out_rate;
+                let block_in = self.block as f64 * self.in_rate / self.out_rate;
                 let burst = self.fill().burst_frames();
                 if fill > backlog_limit(self.target, self.max_block, burst, block_in) {
                     self.stats.backlogs += 1;
