@@ -821,12 +821,13 @@ mapping (the deck type switch, Live Input, DVS). The deck count sits under
 the readouts, so no column is taller than the overview's.
 
 The big waveform is one choice in that panel (`BigWave`): off, in the deck,
-above the decks (a strip per deck, its height dragged with the mouse) or
-interleaved (the two decks of a row in one strip, half a wave each). In the
-deck and above, a track's stems split it into a lane each, with the stems'
-controls in front of the lanes; interleaved shows whole waveforms. Whenever
-the controls have no place on the big waveform (off, interleaved, or a strip
-too short for them) they take a row in the deck, Micro included.
+above the decks (a strip per deck, its height dragged with the mouse), above
+the decks whole (the same strips, never split by stem) or interleaved (the two
+decks of a row in one strip, half a wave each). In the deck and above, a
+track's stems split it into a lane each, with the stems' controls in front of
+the lanes; whole and interleaved show whole waveforms. Whenever the controls
+have no place on the big waveform (off, whole, interleaved, or a strip too
+short for them) they take a row in the deck, Micro included.
 
 A Live Input deck plays an audio input, so it shows none of a track deck's
 controls: no sync row (SYNC, MASTER, phase meter, bends), no tempo fader,

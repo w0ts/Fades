@@ -418,14 +418,14 @@ fn show_group(
     match flow {
         Flow::Down => {
             for &choice in choices {
-                choice_button(ui, choice, cue, width, edit);
+                choice_button(ui, choice, cue, (flow, width), edit);
             }
         }
         Flow::Across => {
             for row in choices.chunks(PADS_ACROSS) {
                 ui.horizontal(|ui| {
                     for &choice in row {
-                        choice_button(ui, choice, cue, SMALL, edit);
+                        choice_button(ui, choice, cue, (flow, SMALL), edit);
                     }
                 });
             }
@@ -438,7 +438,7 @@ fn choice_button(
     ui: &mut Ui,
     choice: Choice,
     cue: &CuePoint,
-    width: f32,
+    (flow, width): (Flow, f32),
     edit: &mut Option<CueEdit>,
 ) {
     let label = choice.label();
@@ -452,15 +452,15 @@ fn choice_button(
             Some(Mark::Icon(icon)) => ui.add(
                 toolkit::Button::icon_text(icon, &label)
                     .lit(lit)
-                    .text_size(TEXT)
-                    .size(size),
+                    .panel_row(width),
             ),
-            None => ui.add(
-                toolkit::Button::new(&label)
-                    .lit(lit)
-                    .text_size(TEXT)
-                    .size(size),
-            ),
+            None => {
+                let button = toolkit::Button::new(&label).lit(lit);
+                ui.add(match flow {
+                    Flow::Down => button.panel_row(width),
+                    Flow::Across => button.text_size(TEXT).size(size),
+                })
+            }
         })
         .inner
         .clicked();

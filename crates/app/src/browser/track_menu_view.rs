@@ -2,7 +2,7 @@
 //! `track_menu`, every entry a button with an icon, no submenus. Every
 //! entry acts at once and closes the panel.
 
-use eframe::egui::{self, Ui, vec2};
+use eframe::egui::{Ui, vec2};
 
 use crate::i18n::tr;
 use crate::toolkit::{self, Icon, Lit};
@@ -15,9 +15,9 @@ use super::track_menu::{Editor, Effect, Entry, Facts, Flow, List, Part, acting_o
 use super::{Browser, BrowserAction, Source};
 
 /// The text size of the panel's buttons.
-const TEXT: f32 = 11.5;
+const TEXT: f32 = toolkit::button::PANEL_TEXT;
 /// The height of the panel's buttons.
-pub(super) const ROW: f32 = 22.0;
+pub(super) const ROW: f32 = toolkit::button::PANEL_ROW;
 /// The width of a small button: a deck letter, a swatch, a star.
 const SMALL: f32 = 22.0;
 /// The narrowest a small button gets to keep its row on one line: its icon.
@@ -164,9 +164,7 @@ pub(super) fn page_column(ui: &mut Ui, caption: &str, entries: &[(Icon, String)]
         ui.set_width(width);
         toolkit::text::caption(ui, caption);
         for (n, (icon, text)) in entries.iter().enumerate() {
-            let button = toolkit::Button::icon_text(*icon, text)
-                .text_size(TEXT)
-                .size(vec2(width, ROW));
+            let button = toolkit::Button::icon_text(*icon, text).panel_row(width);
             if ui.add(button).clicked() {
                 picked = Some(n);
                 ui.close();
@@ -193,14 +191,14 @@ fn show_column(ui: &mut Ui, column: &[Part], panel: &Panel, out: &mut Out) {
         match flow {
             Flow::Down => {
                 for &entry in entries {
-                    entry_button(ui, entry, vec2(width, ROW), panel, out);
+                    entry_button(ui, entry, (Flow::Down, width), panel, out);
                 }
             }
             Flow::Across => {
                 let small = small_width(width, entries.len());
                 ui.horizontal_wrapped(|ui| {
                     for &entry in entries {
-                        entry_button(ui, entry, vec2(small, ROW), panel, out);
+                        entry_button(ui, entry, (Flow::Across, small), panel, out);
                     }
                 });
             }
@@ -254,7 +252,15 @@ fn column_width(ui: &Ui, column: &[Part], panel: &Panel) -> f32 {
         .fold(MIN_COLUMN, f32::max)
 }
 
-fn entry_button(ui: &mut Ui, entry: Entry, size: egui::Vec2, panel: &Panel, out: &mut Out) {
+/// A button `width` wide: a row of a column, or one of several side by
+/// side.
+fn entry_button(
+    ui: &mut Ui,
+    entry: Entry,
+    (flow, width): (Flow, f32),
+    panel: &Panel,
+    out: &mut Out,
+) {
     let count = panel.facts.count;
     let label = entry.label(count);
     let lit = entry.lit(panel.rating, panel.color);
@@ -270,7 +276,11 @@ fn entry_button(ui: &mut Ui, entry: Entry, size: egui::Vec2, panel: &Panel, out:
         (_, Some(icon)) => toolkit::Button::icon_text(icon, tr(&label)).lit(lit),
         (_, None) => toolkit::Button::new(tr(&label)).lit(lit),
     };
-    let mut response = ui.add(button.text_size(TEXT).size(size));
+    let button = match flow {
+        Flow::Down => button.panel_row(width),
+        Flow::Across => button.text_size(TEXT).size(vec2(width, ROW)),
+    };
+    let mut response = ui.add(button);
     if let Some(hint) = entry.hint(count) {
         response = response.on_hover_text(tr(&hint));
     }
@@ -339,6 +349,8 @@ fn icon(entry: Entry) -> Option<Icon> {
 
 #[cfg(test)]
 mod tests {
+    use eframe::egui;
+
     use super::*;
 
     #[test]

@@ -4,7 +4,7 @@
 //! which it shares. The layout is the same on every deck: the app carries
 //! a change made here to the others.
 
-use eframe::egui::{Popup, PopupCloseBehavior, Pos2, Rangef, Rect, Response, Ui, vec2};
+use eframe::egui::{Popup, PopupCloseBehavior, Pos2, Rangef, Rect, Response, Ui};
 
 use crate::features::Feature;
 use crate::i18n::tr;
@@ -18,9 +18,9 @@ use super::readouts::Readout;
 use super::{BigWave, DeckEvent, DeckSize, DeckView};
 
 /// The text size of the panel's buttons (the cue and mixer menus' too).
-pub(crate) const TEXT: f32 = 11.5;
+pub(crate) const TEXT: f32 = toolkit::button::PANEL_TEXT;
 /// The height of the panel's buttons.
-pub(crate) const ROW: f32 = 22.0;
+pub(crate) const ROW: f32 = toolkit::button::PANEL_ROW;
 /// The narrowest column.
 pub(crate) const MIN_COLUMN: f32 = 96.0;
 /// The room between two buttons of a column.
@@ -158,8 +158,7 @@ impl DeckView {
                 let colors = palette.colors(&theme, looks.palette.custom);
                 toolkit::Button::swatch_text(colors, tr(entry.label()))
                     .lit(on)
-                    .text_size(TEXT)
-                    .size(vec2(width, ROW))
+                    .panel_row(width)
             }
             _ => panel_button(entry_icon(entry), tr(entry.label()), on, width),
         };
@@ -180,9 +179,12 @@ impl DeckView {
     fn entry_on(&self, entry: Entry, looks: Looks) -> bool {
         match entry {
             Entry::Readout(readout) => self.parts.readouts.shows(readout),
-            // The hub shows one that is not interleaved as a strip per deck.
+            // The hub shows one in the deck as a strip per deck.
             Entry::BigWave(BigWave::Above) if self.touch_hub => {
-                self.parts.with_big_wave_shown().big_wave != BigWave::Interleaved
+                matches!(
+                    self.parts.with_big_wave_shown().big_wave,
+                    BigWave::Above | BigWave::InDeck
+                )
             }
             Entry::BigWave(wave) if self.touch_hub => {
                 self.parts.with_big_wave_shown().big_wave == wave
@@ -302,8 +304,7 @@ impl DeckView {
 pub(crate) fn panel_button(icon: Icon, text: &str, on: bool, width: f32) -> toolkit::Button<'_> {
     toolkit::Button::icon_text(icon, text)
         .lit(on)
-        .text_size(TEXT)
-        .size(vec2(width, ROW))
+        .panel_row(width)
 }
 
 /// The panel's waveform group, its caption and a button per mode, for
@@ -367,6 +368,10 @@ fn with_hint(response: Response, entry: Entry, shows: bool) -> Response {
             "A strip per deck above the decks; split by stem when the track has stems. Drag \
              its lower edge for its height.",
         )),
+        Entry::BigWave(BigWave::AboveWhole) => response.on_hover_text(tr(
+            "A strip per deck above the decks with the whole waveform, not split by stem. \
+             Drag its lower edge for its height.",
+        )),
         Entry::BigWave(BigWave::Interleaved) => response.on_hover_text(tr(
             "The two decks of a row in one strip above the decks: the first deck's waveform \
              above a line, the second deck's below.",
@@ -391,6 +396,7 @@ fn entry_icon(entry: Entry) -> Icon {
         Entry::BigWave(BigWave::Off) => Icon::Off,
         Entry::BigWave(BigWave::InDeck) => Icon::WaveInDeck,
         Entry::BigWave(BigWave::Above) => Icon::WaveAbove,
+        Entry::BigWave(BigWave::AboveWhole) => Icon::WholeWaveAbove,
         Entry::BigWave(BigWave::Interleaved) => Icon::LanePairs,
         Entry::WaveMode(mode) | Entry::Overview(mode) => mode_icon(mode),
         Entry::Size(DeckSize::Micro) => Icon::BoxSmall,
@@ -559,19 +565,22 @@ mod tests {
     fn the_hub_offers_the_places_above_the_decks_and_lights_what_it_shows() {
         let mut deck = DeckView::new(0);
         deck.touch_hub = true;
-        let (above, interleaved) = (
+        let (above, whole, interleaved) = (
             Entry::BigWave(BigWave::Above),
+            Entry::BigWave(BigWave::AboveWhole),
             Entry::BigWave(BigWave::Interleaved),
         );
-        assert_eq!(deck.menu_entries(Item::Position), [above, interleaved]);
+        let places = [above, whole, interleaved];
+        assert_eq!(deck.menu_entries(Item::Position), places);
         for (wave, lit) in [
             (BigWave::Interleaved, interleaved),
             (BigWave::Above, above),
+            (BigWave::AboveWhole, whole),
+            (BigWave::Off, whole),
             (BigWave::InDeck, above),
-            (BigWave::Off, above),
         ] {
             deck.parts = deck.parts.with_big_wave(wave);
-            for entry in [above, interleaved] {
+            for entry in places {
                 assert_eq!(deck.entry_on(entry, LOOKS), entry == lit, "{wave:?}");
             }
         }

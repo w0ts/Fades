@@ -190,6 +190,21 @@ pub fn wave_above(painter: &Painter, c: Pos2, ink: Color32, height: f32) {
     outline(painter, across(c, top + height + 2.0, BASELINE), ink);
 }
 
+/// A lens over a deck outline: a whole waveform above the decks.
+pub fn whole_wave_above(painter: &Painter, c: Pos2, ink: Color32) {
+    let (left, right, middle, half) = (c.x - 7.0, c.x + 7.0, c.y - 4.0, 3.0);
+    let lens = vec![
+        pos2(left, middle),
+        pos2(c.x - 2.0, middle - half),
+        pos2(c.x + 2.0, middle - half),
+        pos2(right, middle),
+        pos2(c.x + 2.0, middle + half),
+        pos2(c.x - 2.0, middle + half),
+    ];
+    painter.add(Shape::convex_polygon(lens, ink, Stroke::NONE));
+    outline(painter, across(c, 1.0, BASELINE), ink);
+}
+
 pub fn bands(painter: &Painter, c: Pos2, ink: Color32) {
     for (dx, height) in [(-4.5, 13.0), (0.0, 9.0), (4.5, 5.0)] {
         painter.rect_filled(

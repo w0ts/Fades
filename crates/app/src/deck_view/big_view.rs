@@ -17,6 +17,9 @@ pub enum BigWave {
     /// A strip per deck above the decks, split by stem; the stems' controls
     /// on it when it is tall enough, else in the deck.
     Above,
+    /// A strip per deck above the decks, never split by stem: less to read
+    /// while mixing. The stems' controls are in the decks.
+    AboveWhole,
     /// The two decks of a row in one strip above the decks: the first
     /// deck's whole waveform as a half wave above a line, the second's
     /// below. The stems' controls are in the decks.
@@ -24,20 +27,27 @@ pub enum BigWave {
 }
 
 impl BigWave {
-    pub const ALL: [Self; 4] = [Self::Off, Self::InDeck, Self::Above, Self::Interleaved];
+    pub const ALL: [Self; 5] = [
+        Self::Off,
+        Self::InDeck,
+        Self::Above,
+        Self::AboveWhole,
+        Self::Interleaved,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Off => "Off",
             Self::InDeck => "In deck",
-            Self::Above => "Above decks",
+            Self::Above => "Above, stems",
+            Self::AboveWhole => "Above, whole",
             Self::Interleaved => "Interleaved",
         }
     }
 
     /// Whether it is in a strip above the decks.
     pub fn above(self) -> bool {
-        matches!(self, Self::Above | Self::Interleaved)
+        matches!(self, Self::Above | Self::AboveWhole | Self::Interleaved)
     }
 
     /// Whether a track's stems split it, a lane each.
@@ -121,14 +131,15 @@ pub fn split_all<const N: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use BigWave::{Above, InDeck, Interleaved, Off};
+    use BigWave::{Above, AboveWhole, InDeck, Interleaved, Off};
 
     #[test]
-    fn stems_split_the_big_waveform_unless_the_decks_are_interleaved() {
+    fn stems_split_the_big_waveform_unless_it_is_whole_or_interleaved() {
         for (wave, with_stems, without) in [
             (Off, BigView::Off, BigView::Off),
             (InDeck, BigView::StemLanes, BigView::Waveform),
             (Above, BigView::StemLanes, BigView::Waveform),
+            (AboveWhole, BigView::Waveform, BigView::Waveform),
             (Interleaved, BigView::Waveform, BigView::Waveform),
         ] {
             assert_eq!(wave.shown(true), with_stems, "{wave:?}");

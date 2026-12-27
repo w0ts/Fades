@@ -729,6 +729,7 @@ fn the_stem_controls_go_on_the_big_waveform_when_they_fit_else_in_the_deck() {
             (BigWave::Above, 68.0, "on the strip"),
             (BigWave::Above, 67.0, row),
             (BigWave::Above, 35.0, row),
+            (BigWave::AboveWhole, 91.0, row),
             (BigWave::Interleaved, 91.0, row),
         ] {
             let at = stem_controls_at(&mut h, size, wave, height);

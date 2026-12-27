@@ -157,10 +157,15 @@ pub fn submenu<R>(
     label: impl Into<egui::WidgetText>,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
-    ui.menu_button(label, |ui| {
-        menu_look(ui);
-        add(ui)
+    ui.scope(|ui| {
+        // Its text starts where the other rows' do, after their icons.
+        ui.spacing_mut().button_padding.x = crate::toolkit::button::ROW_TEXT_X;
+        ui.menu_button(label, |ui| {
+            menu_look(ui);
+            add(ui)
+        })
     })
+    .inner
 }
 
 /// `context_menu` with the menus' common look.

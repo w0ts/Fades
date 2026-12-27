@@ -432,14 +432,23 @@ mod tests {
         assert_eq!(Item::Overview.entries(), WaveMode::ALL.map(Entry::Overview));
         let places = Item::Position.entries();
         let labels: Vec<&str> = places.iter().map(|e| e.label()).collect();
-        assert_eq!(labels, ["Off", "In deck", "Above decks", "Interleaved"]);
+        assert_eq!(
+            labels,
+            [
+                "Off",
+                "In deck",
+                "Above, stems",
+                "Above, whole",
+                "Interleaved"
+            ]
+        );
         assert_eq!(Column::BigView.items(), [Item::BigView, Item::Position]);
         assert_eq!(Column::Deck.items(), [Item::Size, Item::DeckType]);
     }
 
     #[test]
     fn the_position_action_goes_in_and_out_as_last_picked() {
-        for above in [BigWave::Above, BigWave::Interleaved] {
+        for above in [BigWave::Above, BigWave::AboveWhole, BigWave::Interleaved] {
             let out = DeckParts::default().with_big_wave(above);
             let back = out.with_position_toggled();
             assert_eq!(back.big_wave, BigWave::InDeck);
@@ -460,6 +469,7 @@ mod tests {
         for (from, to) in [
             (BigWave::Interleaved, BigWave::Above),
             (BigWave::Above, BigWave::Interleaved),
+            (BigWave::AboveWhole, BigWave::Interleaved),
             (BigWave::InDeck, BigWave::Interleaved),
             (BigWave::Off, BigWave::Interleaved),
         ] {

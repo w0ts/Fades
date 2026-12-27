@@ -97,6 +97,9 @@ pub enum Icon {
     WaveInDeck,
     /// A thick bar over a short deck outline: a strip above the decks.
     WaveAbove,
+    /// A solid lens over a short deck outline: a whole waveform above the
+    /// decks.
+    WholeWaveAbove,
     /// Three bars side by side, tall, middle and short: low, mid and high.
     Bands,
     /// Six thin bars standing on a line, rising then falling: a spectrum.
@@ -250,10 +253,17 @@ pub const TAB: Vec2 = vec2(16.0, 18.0);
 /// The room between two tabs stacked on the same border.
 pub const TAB_GAP: f32 = 4.0;
 
+/// The text size of a panel's rows (the right-click panels).
+pub(crate) const PANEL_TEXT: f32 = 11.5;
+/// The height of a panel's row.
+pub(crate) const PANEL_ROW: f32 = 22.0;
+
 /// Half the width of an icon, to place a text after it.
 pub(crate) const ICON_HALF: f32 = 8.0;
 /// The room between an icon and its text.
 pub(crate) const ICON_GAP: f32 = 3.0;
+/// Where a menu row's text starts, with an icon before it or not.
+pub(crate) const ROW_TEXT_X: f32 = PADDING + 2.0 * ICON_HALF + ICON_GAP;
 
 #[derive(Debug)]
 #[must_use]
@@ -353,6 +363,14 @@ impl<'a> Button<'a> {
     pub fn text_size(mut self, size: f32) -> Self {
         self.text_size = size;
         self
+    }
+
+    /// A row of a right-click panel `width` wide: every icon and every text
+    /// of a column starts at the same place, whatever the row says.
+    pub fn panel_row(self, width: f32) -> Self {
+        self.left()
+            .text_size(PANEL_TEXT)
+            .size(vec2(width, PANEL_ROW))
     }
 
     /// A popup's or a page's primary action, or one that destroys
@@ -539,7 +557,7 @@ impl Widget for Button<'_> {
             }
             Some(icon) => paint_icon(&painter, rect.center(), icon, ink),
             None if self.left => {
-                let x = rect.left() + PADDING + 2.0 * ICON_HALF + ICON_GAP;
+                let x = rect.left() + ROW_TEXT_X;
                 let label = (text, font, ink, self.italic);
                 paint_text(
                     &painter,
@@ -616,6 +634,7 @@ pub fn paint_icon(painter: &Painter, c: Pos2, icon: Icon, ink: Color32) {
         Icon::LanePairs => icons::lane_pairs(painter, c, ink),
         Icon::WaveInDeck => icons::wave_in_deck(painter, c, ink),
         Icon::WaveAbove => icons::wave_above(painter, c, ink, 6.0),
+        Icon::WholeWaveAbove => icons::whole_wave_above(painter, c, ink),
         Icon::Bands => icons::bands(painter, c, ink),
         Icon::Spectrum => icons::spectrum(painter, c, ink),
         Icon::Mono => icons::mono(painter, c, ink),
@@ -840,6 +859,38 @@ mod tests {
         assert_eq!(fill(Lit::Off, c, true, false), p.control_hover);
         assert_eq!(fill(Lit::Off, c, true, true), p.control_press);
         assert_eq!(Lit::from(true), Lit::On);
+    }
+
+    /// The User, 2026-12-27: the icons and texts of a right-click panel
+    /// line up, whatever each row says and shows.
+    #[test]
+    fn the_texts_of_a_panel_s_rows_start_at_the_same_place() {
+        let ctx = eframe::egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts());
+        let mut output = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+            for button in [
+                Button::icon_text(Icon::Off, "Off"),
+                Button::icon_text(Icon::Wave, "Full spectrogram"),
+                Button::swatch_text([Color32::RED; 3], "Fire"),
+                Button::new("No icon"),
+            ] {
+                ui.add(button.panel_row(160.0));
+            }
+        });
+        output.textures_delta.clear();
+        let starts: Vec<f32> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                eframe::egui::Shape::Text(t) => Some(t.pos.x),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(starts.len(), 4);
+        assert!(
+            starts.iter().all(|x| (x - starts[0]).abs() < 0.5),
+            "{starts:?}"
+        );
     }
 
     /// The width a short menu row gets, drawn in a 200-wide column laid
