@@ -59,7 +59,9 @@ jobs:
             exit 1
           fi
           echo "$proxies" >> "$GITHUB_PATH"
-          echo "CARGO_BUILD_JOBS=$(( $(sysctl -n hw.ncpu) / 2 ))" >> "$GITHUB_ENV"
+          half=$(( $(sysctl -n hw.ncpu) / 2 ))
+          echo "CARGO_BUILD_JOBS=$half" >> "$GITHUB_ENV"
+          echo "RUST_TEST_THREADS=$half" >> "$GITHUB_ENV"
 
       # The Windows machine's runner has rustup in its tool cache (installed
       # by the release workflow).
